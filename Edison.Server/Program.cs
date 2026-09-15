@@ -1,6 +1,6 @@
-﻿using System.Net.Http.Json;
-using System.Text;
+﻿using System.Text;
 using System.Threading;
+using Edison.Network;
 
 namespace Edison.Server;
 
@@ -11,6 +11,7 @@ using System.Net.Sockets;
 class Server
 {
     private static int numeroDeCliente = 0;
+
     static void Main(string[] args)
     {
 
@@ -46,25 +47,22 @@ class Server
         }
     }
 
-    public void ManejarCliente(Socket clientSocket, int numeroCliente)
+    public static void ManejarCliente(Socket clientSocket, int numeroCliente)
     {
         Console.WriteLine($"[Cliente #{numeroCliente}] Conectado desde: {clientSocket.RemoteEndPoint}");
         bool conectado = true;
-        while (conectado) 
+        while (conectado)
         {
             try
             {
                 //lee el primner send
-                byte[] largoBuffer = new byte[4];
-                clientSocket.Receive(largoBuffer);
-                int largo = BitConverter.ToInt32(largoBuffer, 0);
+                byte[] largoBuffer = NetworkHelper.ReadExactBytes(clientSocket, 4);
+                int largoMensaje = BitConverter.ToInt32(largoBuffer, 0);
 
                 // lee el segundo send conociendo el largo
-                byte[] mensajeBuffer = new byte[largo];
-                int bytesLeidos = clientSocket.Receive(mensajeBuffer);
-                string message = Encoding.UTF8.GetString(mensajeBuffer, 0, bytesLeidos);
-
-                Console.WriteLine($"Message: {message}");
+                byte[] mensajeBuffer = NetworkHelper.ReadExactBytes(clientSocket, largoMensaje);
+                string mensaje = Encoding.UTF8.GetString(mensajeBuffer);
+                Console.WriteLine($"Message: {mensaje}");
             }
             catch (SocketException ex)
             {
@@ -76,43 +74,8 @@ class Server
                 Console.WriteLine($"[Cliente #{numeroCliente}] Error inesperado: {ex.Message}");
                 conectado = false;
             }
-            
-        }
-        
-        CerrarSocket(clientSocket);
-    }
 
-    public byte[] Receive(Socket socket, int largo)
-    {
-        byte[] datos = new byte[largo];
-        int recibidos = 0;
-        
-        while (recibidos < largo)
-        {
-            int ahora = socket.Receive(datos, recibidos, largo - recibidos, SocketFlags.None);
-
-            if (ahora == 0)
-            {
-                throw new SocketException((int)SocketError.ConnectionReset);
-            }
-            recibidos += ahora;
         }
-
-        return datos;
-    }
-    private static void CerrarSocket(Socket socket)
-    {
-        try
-        {
-            socket.Shutdown(SocketShutdown.Both);
-        }
-        catch (Exception)
-        {
-            // Ignorar si el socket ya fue cerrado por la otra parte
-        }
-        finally
-        {
-            socket.Close();
-        }
+        NetworkHelper.CerrarSocket(clientSocket);
     }
 }
