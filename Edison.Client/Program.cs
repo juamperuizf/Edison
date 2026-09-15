@@ -1,4 +1,5 @@
 ﻿using System.Text;
+using Edison.Network;
 
 namespace Edison.Client;
 
@@ -27,7 +28,6 @@ class Client1
 
         socket.Connect(remoteEndPoint);
         Console.WriteLine($"Cliente conectado a: {remoteEndPoint.Address}:{remoteEndPoint.Port}");
-
         
         bool conectado = true;
         
@@ -42,29 +42,22 @@ class Client1
                 conectado = false;
                 break;  
             }
+
             try
             {
-            byte[] largoEnByte = BitConverter.GetBytes(message.Length);
-            byte[] mensajeEnBytes = Encoding.UTF8.GetBytes(message);
+                byte[] largoEnByte = BitConverter.GetBytes(message.Length);
+                byte[] mensajeEnBytes = Encoding.UTF8.GetBytes(message);
 
-            socket.Send(largoEnByte);
-            socket.Send(mensajeEnBytes);
-
-            //Console.WriteLine("Mande un mensaje");
-        }
-    }
-    public void Send(byte[] datos)
-    {
-        int enviados = 0;
-        while (enviados < datos.Length)
-        {
-            int ahora = _socket.Send(datos, enviados, datos.Length - enviados, SocketFlags.None);
-
-            if (ahora == 0)
-            {
-                throw new SocketException((int)SocketError.ConnectionReset);
+                socket.Send(largoEnByte);
+                socket.Send(mensajeEnBytes);
+                
             }
-            enviados += ahora;
+            catch (SocketException ex)
+            {
+                Console.WriteLine($"[Cliente] Error enviando datos: {ex.Message}");
+                conectado = false;
+            }
         }
+        NetworkHelper.CerrarSocket(socket); 
     }
 }
