@@ -27,9 +27,9 @@ class Server
         //Asocia endpoint local en sistema
         //para reservar el puerto y que no lo use otra aplicacion
         serverSocket.Bind(localEndPoint);
-        Console.WriteLine($"Cliente asociado a: {localEndPoint.Address}:{localEndPoint.Port}");
+        Console.WriteLine($"Servidor asociado a: {localEndPoint.Address}:{localEndPoint.Port}");
 
-        serverSocket.Listen(1);
+        serverSocket.Listen(10);
         Console.WriteLine($"Escuchando en puerto: {localEndPoint.Port}");
 
         while (true)

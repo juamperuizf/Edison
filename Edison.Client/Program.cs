@@ -45,12 +45,12 @@ class Client1
 
             try
             {
-                byte[] largoEnByte = BitConverter.GetBytes(message.Length);
                 byte[] mensajeEnBytes = Encoding.UTF8.GetBytes(message);
+                byte[] largoEnByte = BitConverter.GetBytes(mensajeEnBytes.Length);
 
-                socket.Send(largoEnByte);
-                socket.Send(mensajeEnBytes);
-                
+                NetworkHelper.SendAll(socket, largoEnByte);
+                NetworkHelper.SendAll(socket, mensajeEnBytes);
+
             }
             catch (SocketException ex)
             {
