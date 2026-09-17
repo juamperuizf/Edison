@@ -55,12 +55,14 @@ class Server
         {
             try
             {
+                var dataHelper = new NetworkDataHelper(clientSocket);
+
                 //lee el primner send
-                byte[] largoBuffer = NetworkHelper.ReadExactBytes(clientSocket, 4);
+                byte[] largoBuffer = dataHelper.Receive(4);
                 int largoMensaje = BitConverter.ToInt32(largoBuffer, 0);
 
                 // lee el segundo send conociendo el largo
-                byte[] mensajeBuffer = NetworkHelper.ReadExactBytes(clientSocket, largoMensaje);
+                byte[] mensajeBuffer = dataHelper.Receive(largoMensaje);
                 string mensaje = Encoding.UTF8.GetString(mensajeBuffer);
                 Console.WriteLine($"Message: {mensaje}");
             }

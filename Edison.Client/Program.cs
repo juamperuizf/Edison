@@ -48,8 +48,9 @@ class Client1
                 byte[] mensajeEnBytes = Encoding.UTF8.GetBytes(message);
                 byte[] largoEnByte = BitConverter.GetBytes(mensajeEnBytes.Length);
 
-                NetworkHelper.SendAll(socket, largoEnByte);
-                NetworkHelper.SendAll(socket, mensajeEnBytes);
+                var dataHelper = new NetworkDataHelper(socket);
+                dataHelper.Send(largoEnByte);
+                dataHelper.Send(mensajeEnBytes);
 
             }
             catch (SocketException ex)
