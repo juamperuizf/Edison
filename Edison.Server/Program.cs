@@ -1,5 +1,6 @@
 using System;
 using System.Configuration;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -161,6 +162,14 @@ class Server
                 ManejarReservar(clientSocket, requestFrame.Data);
                 break;
 
+            case ProtocolConstants.CMD_MODIFICAR_VEHICULO:
+                ManejarModificarVehiculo(clientSocket, requestFrame.Data);
+                break;
+
+            case ProtocolConstants.CMD_ELIMINAR_VEHICULO:
+                ManejarEliminarVehiculo(clientSocket, requestFrame.Data);
+                break;
+
             default:
                 EnviarError(clientSocket, "Comando no soportado.");
                 break;
@@ -247,6 +256,68 @@ class Server
         {
             EnviarError(clientSocket, "No hay unidades disponibles para reservar.");
         }
+    }
+
+    // Payload: IdModelo|Descripcion|Precio|FechaEntregaPrometida|NuevoStock|NombreImagenNueva|UsuarioSolicitante
+    private static void ManejarModificarVehiculo(Socket clientSocket, byte[] data)
+    {
+        string[] partes = Encoding.UTF8.GetString(data).Split('|');
+
+        int idModelo = int.Parse(partes[0], CultureInfo.InvariantCulture);
+        string descripcion = partes[1];
+        decimal precio = decimal.Parse(partes[2], CultureInfo.InvariantCulture);
+        DateTime fechaEntrega = DateTime.Parse(partes[3], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+        int nuevoStock = int.Parse(partes[4], CultureInfo.InvariantCulture);
+        string nombreImagenNueva = partes[5];
+        string usuarioSolicitante = partes[6];
+
+        bool exito = DbContext.Instance.ModificarModeloVehiculo(
+            idModelo, descripcion, precio, fechaEntrega, nuevoStock, nombreImagenNueva, usuarioSolicitante,
+            out string mensajeError);
+
+        if (exito)
+        {
+            EnviarOk(clientSocket, Array.Empty<byte>());
+        }
+        else
+        {
+            EnviarError(clientSocket, mensajeError);
+        }
+    }
+
+    // Payload: IdModelo|UsuarioSolicitante
+    private static void ManejarEliminarVehiculo(Socket clientSocket, byte[] data)
+    {
+        string[] partes = Encoding.UTF8.GetString(data).Split('|');
+        int idModelo = int.Parse(partes[0], CultureInfo.InvariantCulture);
+        string usuarioSolicitante = partes[1];
+
+        bool exito = DbContext.Instance.EliminarModeloVehiculo(
+            idModelo, usuarioSolicitante, out string mensajeError, out string? nombreImagenBorrar);
+
+        if (!exito)
+        {
+            EnviarError(clientSocket, mensajeError);
+            return;
+        }
+
+        // Borrado físico de la imagen del disco (SR3): un fallo acá no debe tumbar el hilo del cliente
+        if (!string.IsNullOrWhiteSpace(nombreImagenBorrar))
+        {
+            string carpetaImagenes = Path.Combine(AppContext.BaseDirectory, "Imagenes");
+            string rutaImagen = Path.Combine(carpetaImagenes, Path.GetFileName(nombreImagenBorrar));
+
+            try
+            {
+                File.Delete(rutaImagen);
+            }
+            catch (IOException ex)
+            {
+                Console.WriteLine($"No se pudo borrar la imagen '{nombreImagenBorrar}': {ex.Message}");
+            }
+        }
+
+        EnviarOk(clientSocket, Array.Empty<byte>());
     }
 
     private static void EnviarOk(Socket clientSocket, byte[] data)
