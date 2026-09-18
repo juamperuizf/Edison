@@ -1,5 +1,6 @@
 using System;
 using System.Configuration;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -16,6 +17,11 @@ class Server
     private const string IP_POR_DEFECTO = "127.0.0.1";
     private const int PUERTO_POR_DEFECTO = 8000;
     private const int TIEMPO_TIMER_MS_POR_DEFECTO = 10000;
+
+    // Banderas de control de los bucles del servidor (SR4): permiten un cierre controlado
+    // en vez de bucles while (true) que solo terminan matando el proceso.
+    private static bool _servidorActivo = true;
+    private static bool _ejecutandoTimer = true;
 
     static void Main(string[] args)
     {
@@ -41,20 +47,67 @@ class Server
         // Hilo de fondo que procesa reservas pendientes cada 'tiempoTimerMs'
         Thread timerThread = new Thread(() =>
         {
-            while (true)
+            while (_ejecutandoTimer)
             {
-                DbContext.Instance.ProcesarReservasPendientes();
+                try
+                {
+                    DbContext.Instance.ProcesarReservasPendientes();
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"Error procesando reservas pendientes: {ex.Message}");
+                }
+
                 Thread.Sleep(tiempoTimerMs);
             }
         });
         timerThread.IsBackground = true;
         timerThread.Start();
 
-        while (true)
+        // Hilo de consola que permite un cierre controlado del servidor (SR4)
+        Thread consolaThread = new Thread(() => EscucharApagado(serverSocket));
+        consolaThread.IsBackground = true;
+        consolaThread.Start();
+
+        while (_servidorActivo)
         {
-            Socket clientSocket = serverSocket.Accept();
-            // acción bloqueante, no va a hacer nada de acá abajo hasta que llegue conexión
-            new Thread(() => HandleClient(clientSocket)).Start();
+            try
+            {
+                // acción bloqueante, no va a hacer nada de acá abajo hasta que llegue conexión
+                Socket clientSocket = serverSocket.Accept();
+                new Thread(() => HandleClient(clientSocket)).Start();
+            }
+            catch (SocketException)
+            {
+                // El socket de escucha se cerró desde EscucharApagado para desbloquear el Accept()
+            }
+            catch (ObjectDisposedException)
+            {
+                // Mismo caso: el socket ya fue liberado como parte del apagado controlado
+            }
+        }
+
+        Console.WriteLine("Servidor detenido.");
+    }
+
+    // Espera un comando por consola para apagar el servidor de forma controlada (SR4):
+    // corta las banderas de los bucles y cierra el socket de escucha para desbloquear el Accept().
+    private static void EscucharApagado(Socket serverSocket)
+    {
+        Console.WriteLine("Escriba 'q' y presione Enter para apagar el servidor.");
+        bool escuchandoConsola = true;
+
+        while (escuchandoConsola)
+        {
+            string? comando = Console.ReadLine();
+
+            if (comando != null && comando.Trim().Equals("q", StringComparison.OrdinalIgnoreCase))
+            {
+                escuchandoConsola = false;
+                _servidorActivo = false;
+                _ejecutandoTimer = false;
+                serverSocket.Close();
+            }
         }
     }
 
@@ -73,6 +126,11 @@ class Server
             catch (SocketException ex)
             {
                 Console.WriteLine($"Cliente desconectado: {ex.Message}");
+                conectado = false;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Frame inválido o error inesperado atendiendo al cliente: {ex.Message}");
                 conectado = false;
             }
         }
@@ -102,6 +160,14 @@ class Server
 
             case ProtocolConstants.CMD_RESERVAR:
                 ManejarReservar(clientSocket, requestFrame.Data);
+                break;
+
+            case ProtocolConstants.CMD_MODIFICAR_VEHICULO:
+                ManejarModificarVehiculo(clientSocket, requestFrame.Data);
+                break;
+
+            case ProtocolConstants.CMD_ELIMINAR_VEHICULO:
+                ManejarEliminarVehiculo(clientSocket, requestFrame.Data);
                 break;
 
             default:
@@ -190,6 +256,68 @@ class Server
         {
             EnviarError(clientSocket, "No hay unidades disponibles para reservar.");
         }
+    }
+
+    // Payload: IdModelo|Descripcion|Precio|FechaEntregaPrometida|NuevoStock|NombreImagenNueva|UsuarioSolicitante
+    private static void ManejarModificarVehiculo(Socket clientSocket, byte[] data)
+    {
+        string[] partes = Encoding.UTF8.GetString(data).Split('|');
+
+        int idModelo = int.Parse(partes[0], CultureInfo.InvariantCulture);
+        string descripcion = partes[1];
+        decimal precio = decimal.Parse(partes[2], CultureInfo.InvariantCulture);
+        DateTime fechaEntrega = DateTime.Parse(partes[3], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+        int nuevoStock = int.Parse(partes[4], CultureInfo.InvariantCulture);
+        string nombreImagenNueva = partes[5];
+        string usuarioSolicitante = partes[6];
+
+        bool exito = DbContext.Instance.ModificarModeloVehiculo(
+            idModelo, descripcion, precio, fechaEntrega, nuevoStock, nombreImagenNueva, usuarioSolicitante,
+            out string mensajeError);
+
+        if (exito)
+        {
+            EnviarOk(clientSocket, Array.Empty<byte>());
+        }
+        else
+        {
+            EnviarError(clientSocket, mensajeError);
+        }
+    }
+
+    // Payload: IdModelo|UsuarioSolicitante
+    private static void ManejarEliminarVehiculo(Socket clientSocket, byte[] data)
+    {
+        string[] partes = Encoding.UTF8.GetString(data).Split('|');
+        int idModelo = int.Parse(partes[0], CultureInfo.InvariantCulture);
+        string usuarioSolicitante = partes[1];
+
+        bool exito = DbContext.Instance.EliminarModeloVehiculo(
+            idModelo, usuarioSolicitante, out string mensajeError, out string? nombreImagenBorrar);
+
+        if (!exito)
+        {
+            EnviarError(clientSocket, mensajeError);
+            return;
+        }
+
+        // Borrado físico de la imagen del disco (SR3): un fallo acá no debe tumbar el hilo del cliente
+        if (!string.IsNullOrWhiteSpace(nombreImagenBorrar))
+        {
+            string carpetaImagenes = Path.Combine(AppContext.BaseDirectory, "Imagenes");
+            string rutaImagen = Path.Combine(carpetaImagenes, Path.GetFileName(nombreImagenBorrar));
+
+            try
+            {
+                File.Delete(rutaImagen);
+            }
+            catch (IOException ex)
+            {
+                Console.WriteLine($"No se pudo borrar la imagen '{nombreImagenBorrar}': {ex.Message}");
+            }
+        }
+
+        EnviarOk(clientSocket, Array.Empty<byte>());
     }
 
     private static void EnviarOk(Socket clientSocket, byte[] data)
