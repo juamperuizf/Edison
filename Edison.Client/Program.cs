@@ -34,7 +34,7 @@ class Client1
         while (conectado) 
         {
             Console.WriteLine("Mensaje ('exit' para salir):");
-            string message = Console.ReadLine();
+            string? message = Console.ReadLine();
 
             if (string.IsNullOrWhiteSpace(message)
                 || message.Equals("exit"))
