@@ -1,83 +1,204 @@
-﻿using System.Text;
+using System;
+using System.Configuration;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using System.Threading;
 using Edison.Network;
+using Edison.Network.Entities;
 
 namespace Edison.Server;
 
-using System;
-using System.Net;
-using System.Net.Sockets;
-
 class Server
 {
-    private static int numeroDeCliente = 0;
+    private const string IP_POR_DEFECTO = "127.0.0.1";
+    private const int PUERTO_POR_DEFECTO = 8000;
+    private const int TIEMPO_TIMER_MS_POR_DEFECTO = 10000;
 
     static void Main(string[] args)
     {
+        string ip = ConfigurationManager.AppSettings["IP"] ?? IP_POR_DEFECTO;
 
-        // este seria el endpoint remoto de Client1 osea con el ip del json
-        IPEndPoint localEndPoint = new IPEndPoint(IPAddress.Parse("127.0.0.1"), 8000);
+        int puerto = int.TryParse(ConfigurationManager.AppSettings["Puerto"], out int puertoConfig)
+            ? puertoConfig
+            : PUERTO_POR_DEFECTO;
 
-        //remoto - cliente
-        // IPEndPoint remoteEndPoint = new IPEndPoint(IPAddress.Parse("127.0.0.1"), 8000);
+        int tiempoTimerMs = int.TryParse(ConfigurationManager.AppSettings["TiempoTimerMs"], out int tiempoConfig)
+            ? tiempoConfig
+            : TIEMPO_TIMER_MS_POR_DEFECTO;
 
-        //se define socket
+        IPEndPoint localEndPoint = new IPEndPoint(IPAddress.Parse(ip), puerto);
         Socket serverSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
 
-        //Asocia endpoint local en sistema
-        //para reservar el puerto y que no lo use otra aplicacion
         serverSocket.Bind(localEndPoint);
         Console.WriteLine($"Servidor asociado a: {localEndPoint.Address}:{localEndPoint.Port}");
 
         serverSocket.Listen(10);
         Console.WriteLine($"Escuchando en puerto: {localEndPoint.Port}");
 
+        // Hilo de fondo que procesa reservas pendientes cada 'tiempoTimerMs'
+        Thread timerThread = new Thread(() =>
+        {
+            while (true)
+            {
+                DbContext.Instance.ProcesarReservasPendientes();
+                Thread.Sleep(tiempoTimerMs);
+            }
+        });
+        timerThread.IsBackground = true;
+        timerThread.Start();
+
         while (true)
         {
-
             Socket clientSocket = serverSocket.Accept();
-            // accion bloqueante, no va a hacer nada de aca abajo hasta que llegue conexion.
-            numeroDeCliente++;
-            int numeroActual = numeroDeCliente;
-
-            new Thread(() =>
-                ManejarCliente(clientSocket, numeroActual)).Start();
-
-
+            // acción bloqueante, no va a hacer nada de acá abajo hasta que llegue conexión
+            new Thread(() => HandleClient(clientSocket)).Start();
         }
     }
 
-    public static void ManejarCliente(Socket clientSocket, int numeroCliente)
+    public static void HandleClient(Socket clientSocket)
     {
-        Console.WriteLine($"[Cliente #{numeroCliente}] Conectado desde: {clientSocket.RemoteEndPoint}");
+        Console.WriteLine($"Cliente conectado desde: {clientSocket.RemoteEndPoint}");
         bool conectado = true;
+
         while (conectado)
         {
             try
             {
-                var dataHelper = new NetworkDataHelper(clientSocket);
-
-                //lee el primner send
-                byte[] largoBuffer = dataHelper.Receive(4);
-                int largoMensaje = BitConverter.ToInt32(largoBuffer, 0);
-
-                // lee el segundo send conociendo el largo
-                byte[] mensajeBuffer = dataHelper.Receive(largoMensaje);
-                string mensaje = Encoding.UTF8.GetString(mensajeBuffer);
-                Console.WriteLine($"Message: {mensaje}");
+                Frame requestFrame = Frame.Receive(clientSocket);
+                ProcesarComando(clientSocket, requestFrame);
             }
             catch (SocketException ex)
             {
-                Console.WriteLine($"[Cliente #{numeroCliente}] Se ha desconectado ({ex.Message}).");
+                Console.WriteLine($"Cliente desconectado: {ex.Message}");
                 conectado = false;
             }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[Cliente #{numeroCliente}] Error inesperado: {ex.Message}");
-                conectado = false;
-            }
-
         }
+
         NetworkHelper.CerrarSocket(clientSocket);
+    }
+
+    private static void ProcesarComando(Socket clientSocket, Frame requestFrame)
+    {
+        switch (requestFrame.Cmd)
+        {
+            case ProtocolConstants.CMD_LOGIN:
+                ManejarLogin(clientSocket, requestFrame.Data);
+                break;
+
+            case ProtocolConstants.CMD_REGISTRO_USUARIO:
+                ManejarRegistro(clientSocket, requestFrame.Data);
+                break;
+
+            case ProtocolConstants.CMD_ALTA_VEHICULO:
+                ManejarAltaVehiculo(clientSocket, requestFrame.Data);
+                break;
+
+            case ProtocolConstants.CMD_LISTAR_VEHICULOS:
+                ManejarListarVehiculos(clientSocket);
+                break;
+
+            case ProtocolConstants.CMD_RESERVAR:
+                ManejarReservar(clientSocket, requestFrame.Data);
+                break;
+
+            default:
+                EnviarError(clientSocket, "Comando no soportado.");
+                break;
+        }
+    }
+
+    // Payload: NombreUsuario|Contrasena
+    private static void ManejarLogin(Socket clientSocket, byte[] data)
+    {
+        string[] partes = Encoding.UTF8.GetString(data).Split('|');
+        string nombreUsuario = partes[0];
+        string contrasena = partes.Length > 1 ? partes[1] : string.Empty;
+
+        Usuario? usuario = DbContext.Instance.ValidarLogin(nombreUsuario, contrasena);
+
+        if (usuario != null)
+        {
+            EnviarOk(clientSocket, Encoding.UTF8.GetBytes(usuario.Serialize()));
+        }
+        else
+        {
+            EnviarError(clientSocket, "Usuario o contraseña incorrectos.");
+        }
+    }
+
+    // Payload: NombreUsuario|Contrasena|EsAdministrador (formato de Usuario.Serialize())
+    private static void ManejarRegistro(Socket clientSocket, byte[] data)
+    {
+        Usuario nuevoUsuario = Usuario.Deserialize(Encoding.UTF8.GetString(data));
+        bool registrado = DbContext.Instance.RegistrarUsuario(nuevoUsuario);
+
+        if (registrado)
+        {
+            EnviarOk(clientSocket, Array.Empty<byte>());
+        }
+        else
+        {
+            EnviarError(clientSocket, "El nombre de usuario ya existe.");
+        }
+    }
+
+    // Payload: [4 bytes largo de metadata][metadata = ModeloVehiculo.Serialize(), con Id=0 y
+    // UnidadesDisponibles=UnidadesReservadas=0 como placeholders][bytes de la imagen]
+    private static void ManejarAltaVehiculo(Socket clientSocket, byte[] data)
+    {
+        int largoMetadata = BitConverter.ToInt32(data, 0);
+        string metadata = Encoding.UTF8.GetString(data, 4, largoMetadata);
+        byte[] imagenBytes = data.Skip(4 + largoMetadata).ToArray();
+
+        ModeloVehiculo modelo = ModeloVehiculo.Deserialize(metadata);
+        modelo = DbContext.Instance.AgregarModeloVehiculo(modelo);
+
+        if (imagenBytes.Length > 0 && !string.IsNullOrWhiteSpace(modelo.NombreImagen))
+        {
+            string carpetaImagenes = Path.Combine(AppContext.BaseDirectory, "Imagenes");
+            Directory.CreateDirectory(carpetaImagenes);
+            File.WriteAllBytes(Path.Combine(carpetaImagenes, modelo.NombreImagen), imagenBytes);
+        }
+
+        EnviarOk(clientSocket, Encoding.UTF8.GetBytes(modelo.Serialize()));
+    }
+
+    // Sin payload. Respuesta: modelos serializados, uno por línea
+    private static void ManejarListarVehiculos(Socket clientSocket)
+    {
+        string listado = string.Join("\n", DbContext.Instance.ObtenerModelosVehiculo().Select(m => m.Serialize()));
+        EnviarOk(clientSocket, Encoding.UTF8.GetBytes(listado));
+    }
+
+    // Payload: NombreUsuario|IdModeloVehiculo
+    private static void ManejarReservar(Socket clientSocket, byte[] data)
+    {
+        string[] partes = Encoding.UTF8.GetString(data).Split('|');
+        string nombreUsuario = partes[0];
+        int idModelo = int.Parse(partes[1]);
+
+        Reserva? reserva = DbContext.Instance.Reservar(nombreUsuario, idModelo);
+
+        if (reserva != null)
+        {
+            EnviarOk(clientSocket, Encoding.UTF8.GetBytes(reserva.Serialize()));
+        }
+        else
+        {
+            EnviarError(clientSocket, "No hay unidades disponibles para reservar.");
+        }
+    }
+
+    private static void EnviarOk(Socket clientSocket, byte[] data)
+    {
+        new Frame(ProtocolConstants.RES, ProtocolConstants.RES_OK, data).Send(clientSocket);
+    }
+
+    private static void EnviarError(Socket clientSocket, string mensaje)
+    {
+        new Frame(ProtocolConstants.RES, ProtocolConstants.RES_ERROR, Encoding.UTF8.GetBytes(mensaje)).Send(clientSocket);
     }
 }
