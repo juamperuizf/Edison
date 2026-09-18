@@ -43,7 +43,15 @@ class Server
         {
             while (true)
             {
-                DbContext.Instance.ProcesarReservasPendientes();
+                try
+                {
+                    DbContext.Instance.ProcesarReservasPendientes();
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"Error procesando reservas pendientes: {ex.Message}");
+                }
+
                 Thread.Sleep(tiempoTimerMs);
             }
         });
@@ -73,6 +81,11 @@ class Server
             catch (SocketException ex)
             {
                 Console.WriteLine($"Cliente desconectado: {ex.Message}");
+                conectado = false;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Frame inválido o error inesperado atendiendo al cliente: {ex.Message}");
                 conectado = false;
             }
         }

@@ -11,6 +11,8 @@ namespace Edison.Network.Entities
         VehiculoModificado,
         VehiculoEliminado,
         ReservaHecha,
+        ReservaConfirmada,
+        ReservaRechazada,
         CompraRealizada
     }
 

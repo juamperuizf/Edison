@@ -126,16 +126,37 @@ namespace Edison.Server
             }
         }
 
-        // Llamado periódicamente por el hilo de fondo del servidor.
-        // Regla de expiración/confirmación automática de reservas pendientes: sin definir todavía.
+        // Llamado periódicamente por el hilo de fondo del servidor (CR5).
+        // Confirma o rechaza cada reserva Pendiente según la disponibilidad actual del modelo asociado.
         public void ProcesarReservasPendientes()
         {
             lock (_padlock)
             {
-                foreach (var reserva in _reservas)
+                foreach (Reserva reserva in _reservas)
                 {
-                    if (reserva.Estado == EstadoReserva.Pendiente)
+                    if (reserva.Estado != EstadoReserva.Pendiente)
                     {
+                        continue;
+                    }
+
+                    ModeloVehiculo? modelo = _modelosVehiculo.FirstOrDefault(m => m.Id == reserva.IdModeloVehiculo);
+
+                    if (modelo != null && modelo.UnidadesDisponibles > 0)
+                    {
+                        modelo.UnidadesDisponibles--;
+                        reserva.Estado = EstadoReserva.Confirmada;
+                        reserva.UltimaActualizacion = DateTime.Now;
+
+                        RegistrarActividad(reserva.NombreUsuario, TipoActividad.ReservaConfirmada,
+                            $"Reserva #{reserva.Id} del modelo {reserva.NombreModelo} confirmada");
+                    }
+                    else
+                    {
+                        reserva.Estado = EstadoReserva.Rechazada;
+                        reserva.UltimaActualizacion = DateTime.Now;
+
+                        RegistrarActividad(reserva.NombreUsuario, TipoActividad.ReservaRechazada,
+                            $"Reserva #{reserva.Id} del modelo {reserva.NombreModelo} rechazada por falta de stock");
                     }
                 }
             }
