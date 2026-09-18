@@ -1,0 +1,156 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Edison.Network.Entities;
+
+namespace Edison.Server
+{
+    // Singleton thread-safe que mantiene el estado del servidor en memoria.
+    // Toda la mutua exclusión queda encapsulada acá: cada método público hace su propio lock(_padlock),
+    // las listas son privadas y nunca salen del objeto sin copiarse.
+    public class DbContext
+    {
+        private static readonly object _padlock = new object();
+        private static DbContext? _instance;
+
+        private readonly List<Usuario> _usuarios = new List<Usuario>();
+        private readonly List<ModeloVehiculo> _modelosVehiculo = new List<ModeloVehiculo>();
+        private readonly List<Reserva> _reservas = new List<Reserva>();
+        private readonly List<ActividadHistorial> _historialActividades = new List<ActividadHistorial>();
+
+        private DbContext()
+        {
+        }
+
+        public static DbContext Instance
+        {
+            get
+            {
+                lock (_padlock)
+                {
+                    if (_instance == null)
+                    {
+                        _instance = new DbContext();
+                    }
+
+                    return _instance;
+                }
+            }
+        }
+
+        // Devuelve el usuario si NombreUsuario/Contrasena coinciden; null si no hay match.
+        // Deja registro en el historial cuando el login es exitoso.
+        public Usuario? ValidarLogin(string nombreUsuario, string contrasena)
+        {
+            lock (_padlock)
+            {
+                Usuario? usuario = _usuarios.FirstOrDefault(u =>
+                    u.NombreUsuario == nombreUsuario && u.Contrasena == contrasena);
+
+                if (usuario != null)
+                {
+                    RegistrarActividad(nombreUsuario, TipoActividad.InicioSesion, "Inicio de sesión");
+                }
+
+                return usuario;
+            }
+        }
+
+        // Devuelve false si el nombre de usuario ya existe
+        public bool RegistrarUsuario(Usuario usuario)
+        {
+            lock (_padlock)
+            {
+                if (_usuarios.Any(u => u.NombreUsuario == usuario.NombreUsuario))
+                {
+                    return false;
+                }
+
+                _usuarios.Add(usuario);
+                return true;
+            }
+        }
+
+        // Asigna Id y unidades iniciales, agrega el modelo y deja registro en el historial
+        public ModeloVehiculo AgregarModeloVehiculo(ModeloVehiculo modelo)
+        {
+            lock (_padlock)
+            {
+                modelo.Id = ProximoId(_modelosVehiculo, m => m.Id);
+                modelo.UnidadesDisponibles = modelo.StockInicial;
+                modelo.UnidadesReservadas = 0;
+
+                _modelosVehiculo.Add(modelo);
+                RegistrarActividad(modelo.CreadoPorUsuario, TipoActividad.VehiculoCreado,
+                    $"Alta de modelo {modelo.NombreModelo}");
+
+                return modelo;
+            }
+        }
+
+        // Copia de los modelos actuales; nunca se expone la lista interna
+        public List<ModeloVehiculo> ObtenerModelosVehiculo()
+        {
+            lock (_padlock)
+            {
+                return new List<ModeloVehiculo>(_modelosVehiculo);
+            }
+        }
+
+        // Crea la reserva en estado Pendiente y descuenta la unidad disponible de forma atómica.
+        // Devuelve null si el modelo no existe o no tiene unidades disponibles.
+        public Reserva? Reservar(string nombreUsuario, int idModeloVehiculo)
+        {
+            lock (_padlock)
+            {
+                ModeloVehiculo? modelo = _modelosVehiculo.FirstOrDefault(m => m.Id == idModeloVehiculo);
+
+                if (modelo == null || modelo.UnidadesDisponibles <= 0)
+                {
+                    return null;
+                }
+
+                DateTime ahora = DateTime.Now;
+                int idReserva = ProximoId(_reservas, r => r.Id);
+                Reserva reserva = new Reserva(
+                    idReserva, nombreUsuario, idModeloVehiculo, modelo.NombreModelo, ahora, ahora, EstadoReserva.Pendiente);
+
+                _reservas.Add(reserva);
+                modelo.UnidadesDisponibles--;
+                modelo.UnidadesReservadas++;
+
+                RegistrarActividad(nombreUsuario, TipoActividad.ReservaHecha,
+                    $"Reserva del modelo {modelo.NombreModelo}");
+
+                return reserva;
+            }
+        }
+
+        // Llamado periódicamente por el hilo de fondo del servidor.
+        // Regla de expiración/confirmación automática de reservas pendientes: sin definir todavía.
+        public void ProcesarReservasPendientes()
+        {
+            lock (_padlock)
+            {
+                foreach (var reserva in _reservas)
+                {
+                    if (reserva.Estado == EstadoReserva.Pendiente)
+                    {
+                    }
+                }
+            }
+        }
+
+        // Asume que quien la llama ya tiene el lock tomado
+        private void RegistrarActividad(string nombreUsuario, TipoActividad tipo, string detalle)
+        {
+            int idHistorial = ProximoId(_historialActividades, h => h.Id);
+            _historialActividades.Add(new ActividadHistorial(idHistorial, nombreUsuario, tipo, detalle, DateTime.Now));
+        }
+
+        private static int ProximoId<T>(List<T> lista, Func<T, int> idSelector)
+        {
+            return lista.Count > 0 ? lista.Max(idSelector) + 1 : 1;
+        }
+    }
+}

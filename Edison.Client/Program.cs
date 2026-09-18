@@ -34,7 +34,7 @@ class Client1
         while (conectado) 
         {
             Console.WriteLine("Mensaje ('exit' para salir):");
-            string message = Console.ReadLine();
+            string? message = Console.ReadLine();
 
             if (string.IsNullOrWhiteSpace(message)
                 || message.Equals("exit"))
@@ -45,12 +45,13 @@ class Client1
 
             try
             {
-                byte[] largoEnByte = BitConverter.GetBytes(message.Length);
                 byte[] mensajeEnBytes = Encoding.UTF8.GetBytes(message);
+                byte[] largoEnByte = BitConverter.GetBytes(mensajeEnBytes.Length);
 
-                socket.Send(largoEnByte);
-                socket.Send(mensajeEnBytes);
-                
+                var dataHelper = new NetworkDataHelper(socket);
+                dataHelper.Send(largoEnByte);
+                dataHelper.Send(mensajeEnBytes);
+
             }
             catch (SocketException ex)
             {
