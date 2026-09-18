@@ -17,6 +17,11 @@ class Server
     private const int PUERTO_POR_DEFECTO = 8000;
     private const int TIEMPO_TIMER_MS_POR_DEFECTO = 10000;
 
+    // Banderas de control de los bucles del servidor (SR4): permiten un cierre controlado
+    // en vez de bucles while (true) que solo terminan matando el proceso.
+    private static bool _servidorActivo = true;
+    private static bool _ejecutandoTimer = true;
+
     static void Main(string[] args)
     {
         string ip = ConfigurationManager.AppSettings["IP"] ?? IP_POR_DEFECTO;
@@ -41,7 +46,7 @@ class Server
         // Hilo de fondo que procesa reservas pendientes cada 'tiempoTimerMs'
         Thread timerThread = new Thread(() =>
         {
-            while (true)
+            while (_ejecutandoTimer)
             {
                 try
                 {
@@ -58,11 +63,50 @@ class Server
         timerThread.IsBackground = true;
         timerThread.Start();
 
-        while (true)
+        // Hilo de consola que permite un cierre controlado del servidor (SR4)
+        Thread consolaThread = new Thread(() => EscucharApagado(serverSocket));
+        consolaThread.IsBackground = true;
+        consolaThread.Start();
+
+        while (_servidorActivo)
         {
-            Socket clientSocket = serverSocket.Accept();
-            // acción bloqueante, no va a hacer nada de acá abajo hasta que llegue conexión
-            new Thread(() => HandleClient(clientSocket)).Start();
+            try
+            {
+                // acción bloqueante, no va a hacer nada de acá abajo hasta que llegue conexión
+                Socket clientSocket = serverSocket.Accept();
+                new Thread(() => HandleClient(clientSocket)).Start();
+            }
+            catch (SocketException)
+            {
+                // El socket de escucha se cerró desde EscucharApagado para desbloquear el Accept()
+            }
+            catch (ObjectDisposedException)
+            {
+                // Mismo caso: el socket ya fue liberado como parte del apagado controlado
+            }
+        }
+
+        Console.WriteLine("Servidor detenido.");
+    }
+
+    // Espera un comando por consola para apagar el servidor de forma controlada (SR4):
+    // corta las banderas de los bucles y cierra el socket de escucha para desbloquear el Accept().
+    private static void EscucharApagado(Socket serverSocket)
+    {
+        Console.WriteLine("Escriba 'q' y presione Enter para apagar el servidor.");
+        bool escuchandoConsola = true;
+
+        while (escuchandoConsola)
+        {
+            string? comando = Console.ReadLine();
+
+            if (comando != null && comando.Trim().Equals("q", StringComparison.OrdinalIgnoreCase))
+            {
+                escuchandoConsola = false;
+                _servidorActivo = false;
+                _ejecutandoTimer = false;
+                serverSocket.Close();
+            }
         }
     }
 
