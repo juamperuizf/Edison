@@ -1,64 +1,112 @@
-﻿using System.Text;
+﻿using System.Configuration;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using Edison.Network;
 
 namespace Edison.Client;
 
-using System;
-using System.Net;
-using System.Net.Sockets;
-
-class Client1
+class Program
 {
     static void Main(string[] args)
     {
+        Socket? clientSocket = null;
 
-        // tener en cuenta cambiar el IP local a el que diga el archivo json
-        IPEndPoint localEndPoint = new IPEndPoint(IPAddress.Parse("127.0.0.1"), 0);
-
-        //remoto - servidor
-        IPEndPoint remoteEndPoint = new IPEndPoint(IPAddress.Parse("127.0.0.1"), 8000);
-
-        //se define socket
-        Socket socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-
-        //Asocia endpoint local en sistema
-        //para reservar el puerto y que no lo use otra aplicacion
-        socket.Bind(localEndPoint);
-        Console.WriteLine($"Cliente asociado a: {localEndPoint.Port}");
-
-        socket.Connect(remoteEndPoint);
-        Console.WriteLine($"Cliente conectado a: {remoteEndPoint.Address}:{remoteEndPoint.Port}");
-        
-        bool conectado = true;
-        
-        while (conectado) 
+        try
         {
-            Console.WriteLine("Mensaje ('exit' para salir):");
-            string? message = Console.ReadLine();
+            IPAddress localIp =
+                IPAddress.Parse(SettingsManager.Read(ConfigKeys.LocalIp));
 
-            if (string.IsNullOrWhiteSpace(message)
-                || message.Equals("exit"))
+            int localPort =
+                int.Parse(SettingsManager.Read(ConfigKeys.LocalPort, "0"));
+
+            IPAddress remoteIp =
+                IPAddress.Parse(SettingsManager.Read(ConfigKeys.ServerIp));
+
+            int remotePort =
+                int.Parse(SettingsManager.Read(ConfigKeys.ServerPort));
+
+            if (localPort < 0 || localPort > 65535)
             {
-                conectado = false;
-                break;  
+                throw new ConfigurationErrorsException(
+                    "LocalPort debe estar entre 0 y 65535.");
             }
 
-            try
+            if (remotePort < 1 || remotePort > 65535)
             {
-                byte[] mensajeEnBytes = Encoding.UTF8.GetBytes(message);
-                byte[] largoEnByte = BitConverter.GetBytes(mensajeEnBytes.Length);
-
-                var dataHelper = new NetworkDataHelper(socket);
-                dataHelper.Send(largoEnByte);
-                dataHelper.Send(mensajeEnBytes);
-
+                throw new ConfigurationErrorsException(
+                    "ServerPort debe estar entre 1 y 65535.");
             }
-            catch (SocketException ex)
+
+            if (localIp.AddressFamily != AddressFamily.InterNetwork ||
+                remoteIp.AddressFamily != AddressFamily.InterNetwork)
             {
-                Console.WriteLine($"[Cliente] Error enviando datos: {ex.Message}");
-                conectado = false;
+                throw new ConfigurationErrorsException(
+                    "Las direcciones configuradas deben ser IPv4.");
+            }
+
+            IPEndPoint localEndPoint =
+                new IPEndPoint(localIp, localPort);
+
+            IPEndPoint remoteEndPoint =
+                new IPEndPoint(remoteIp, remotePort);
+
+            clientSocket = new Socket(
+                AddressFamily.InterNetwork,
+                SocketType.Stream,
+                ProtocolType.Tcp);
+
+            clientSocket.Bind(localEndPoint);
+
+            Console.WriteLine(
+                $"Cliente asociado a: {clientSocket.LocalEndPoint}");
+
+            clientSocket.Connect(remoteEndPoint);
+
+            Console.WriteLine(
+                $"Cliente conectado a: {remoteEndPoint}");
+
+            ClientService servicio = new ClientService(clientSocket);
+            ClientUI ui = new ClientUI(servicio);
+
+            ui.Ejecutar();
+        }
+        catch (ConfigurationErrorsException ex)
+        {
+            Console.WriteLine($"Error de configuración: {ex.Message}");
+        }
+        catch (FormatException ex)
+        {
+            Console.WriteLine($"Dato con formato inválido: {ex.Message}");
+        }
+        catch (OverflowException ex)
+        {
+            Console.WriteLine($"Número fuera de rango: {ex.Message}");
+        }
+        catch (SocketException ex)
+        {
+            Console.WriteLine($"Error de conexión: {ex.Message}");
+        }
+        catch (IOException ex)
+        {
+            Console.WriteLine($"Error de comunicación: {ex.Message}");
+        }
+        catch (OperationCanceledException ex)
+        {
+            Console.WriteLine(ex.Message);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error inesperado: {ex.Message}");
+        }
+        finally
+        {
+            if (clientSocket != null)
+            {
+                NetworkHelper.CerrarSocket(clientSocket);
             }
         }
-        NetworkHelper.CerrarSocket(socket); 
+
+        Console.WriteLine("Cliente finalizado.");
     }
 }
