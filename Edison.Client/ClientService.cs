@@ -31,8 +31,8 @@ public class ClientService
 
     public Usuario Login(string nombreUsuario, string contrasena)
     {
-        string payload = $"{nombreUsuario}|{contrasena}";
-        byte[] datos = Encoding.UTF8.GetBytes(payload);
+        string credenciales = $"{nombreUsuario}|{contrasena}";
+        byte[] datos = Encoding.UTF8.GetBytes(credenciales);
 
         Frame respuesta = EnviarSolicitud(
             ProtocolConstants.CMD_LOGIN,
