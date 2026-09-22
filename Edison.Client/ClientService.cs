@@ -43,6 +43,61 @@ public class ClientService
 
         return Usuario.Deserialize(usuarioSerializado);
     }
+    
+    public List<ModeloVehiculo> ListarVehiculos()
+    {
+        Frame respuesta = EnviarSolicitud(
+            ProtocolConstants.CMD_LISTAR_VEHICULOS,
+            Array.Empty<byte>());
+
+        string listado = Encoding.UTF8.GetString(respuesta.Data);
+
+        List<ModeloVehiculo> vehiculos = new List<ModeloVehiculo>();
+
+        if (string.IsNullOrEmpty(listado))
+        {
+            return vehiculos;
+        }
+        
+        string[] lineas = listado.Split('\n');
+
+        foreach (string linea in lineas)
+        {
+            if (!string.IsNullOrEmpty(linea))
+            {
+                ModeloVehiculo vehiculo = ModeloVehiculo.Deserialize(linea);
+                vehiculos.Add(vehiculo);
+            }
+        }
+
+        return vehiculos;
+    }
+
+    public ModeloVehiculo AltaVehiculo(
+        ModeloVehiculo modelo,
+        byte[] imagen)
+    {
+        byte[] metadata = Encoding.UTF8.GetBytes(modelo.Serialize());
+        byte[] largoMetadata = BitConverter.GetBytes(metadata.Length);
+
+        byte[] datos = new byte[
+            largoMetadata.Length + metadata.Length + imagen.Length];
+
+        largoMetadata.CopyTo(datos, 0);
+
+        metadata.CopyTo(datos, largoMetadata.Length);
+
+        imagen.CopyTo(datos, largoMetadata.Length + metadata.Length);
+
+        Frame respuesta = EnviarSolicitud(
+            ProtocolConstants.CMD_ALTA_VEHICULO,
+            datos);
+
+        string modeloSerializado =
+            Encoding.UTF8.GetString(respuesta.Data);
+
+        return ModeloVehiculo.Deserialize(modeloSerializado);
+    }
 
     private Frame EnviarSolicitud(short comando, byte[] datos)
     {
