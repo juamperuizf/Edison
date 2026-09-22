@@ -141,9 +141,8 @@ namespace Edison.Server
 
                     ModeloVehiculo? modelo = _modelosVehiculo.FirstOrDefault(m => m.Id == reserva.IdModeloVehiculo);
 
-                    if (modelo != null && modelo.UnidadesDisponibles > 0)
+                    if (modelo != null)
                     {
-                        modelo.UnidadesDisponibles--;
                         reserva.Estado = EstadoReserva.Confirmada;
                         reserva.UltimaActualizacion = DateTime.Now;
 
@@ -156,7 +155,7 @@ namespace Edison.Server
                         reserva.UltimaActualizacion = DateTime.Now;
 
                         RegistrarActividad(reserva.NombreUsuario, TipoActividad.ReservaRechazada,
-                            $"Reserva #{reserva.Id} del modelo {reserva.NombreModelo} rechazada por falta de stock");
+                            $"Reserva #{reserva.Id} rechazada: el modelo {reserva.NombreModelo} ya no existe");
                     }
                 }
             }
