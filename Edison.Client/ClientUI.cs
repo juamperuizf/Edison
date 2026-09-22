@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.IO;
 using Edison.Network.Entities;
 
 namespace Edison.Client;
@@ -71,7 +73,9 @@ public class ClientUI
     {
         Console.WriteLine();
         Console.WriteLine($"--- Sesión de {usuario.NombreUsuario} ---");
-        Console.WriteLine("1 - Cerrar sesión");
+        Console.WriteLine("1 - Listar vehículos");
+        Console.WriteLine("2 - Dar de alta un vehículo");
+        Console.WriteLine("3 - Cerrar sesión");
         Console.WriteLine("0 - Salir");
         Console.Write("Opción: ");
 
@@ -80,6 +84,14 @@ public class ClientUI
         switch (opcion)
         {
             case "1":
+                ListarVehiculos();
+                break;
+
+            case "2":
+                AltaVehiculo(usuario);
+                break;
+
+            case "3":
                 CerrarSesion();
                 break;
 
@@ -126,6 +138,221 @@ public class ClientUI
         _usuarioActual = null;
 
         Console.WriteLine("Sesión cerrada en el cliente.");
+    }
+
+    private void ListarVehiculos()
+    {
+        List<ModeloVehiculo> vehiculos = _servicio.ListarVehiculos();
+
+        Console.WriteLine();
+        Console.WriteLine("--- Vehículos ---");
+
+        if (vehiculos.Count == 0)
+        {
+            Console.WriteLine("No hay vehículos registrados.");
+            return;
+        }
+
+        foreach (ModeloVehiculo vehiculo in vehiculos)
+        {
+            Console.WriteLine(vehiculo);
+        }
+    }
+
+    private void AltaVehiculo(Usuario usuario)
+    {
+        Console.WriteLine();
+        Console.WriteLine("--- Alta de vehículo ---");
+
+        string nombre = LeerCampo("Nombre del modelo: ");
+        string descripcion = LeerCampo("Descripción: ");
+        decimal precio = LeerPrecio();
+        DateTime fechaEntrega = LeerFechaEntrega();
+        int stock = LeerStock();
+
+        string nombreImagen = string.Empty;
+        byte[] imagen = Array.Empty<byte>();
+
+        Console.Write(
+            "Ruta de imagen JPG o PNG (Enter para continuar sin imagen): ");
+
+        string? entrada = Console.ReadLine();
+
+        if (entrada == null)
+        {
+            throw new OperationCanceledException(
+                "Se terminó la entrada de consola.");
+        }
+
+        // Si no se ingresa una ruta manda el vehículo sin imagen
+        if (!string.IsNullOrWhiteSpace(entrada))
+        {
+            string ruta = entrada.Trim();
+            ruta = ruta.Trim('"');
+
+            // Este try-catch cubre la lectura del archivo nada mas
+            try
+            {
+                if (!File.Exists(ruta))
+                {
+                    Console.WriteLine(
+                        "No existe ese archivo. El alta no fue enviada.");
+                    return;
+                }
+
+                string extension = Path.GetExtension(ruta);
+                extension = extension.ToLowerInvariant();
+
+                if (extension != ".jpg" &&
+                    extension != ".jpeg" &&
+                    extension != ".png")
+                {
+                    Console.WriteLine(
+                        "Seleccioná un archivo JPG o PNG. El alta no fue enviada.");
+                    return;
+                }
+
+                imagen = File.ReadAllBytes(ruta);
+
+                if (imagen.Length == 0)
+                {
+                    Console.WriteLine(
+                        "El archivo está vacío. El alta no fue enviada.");
+                    return;
+                }
+
+                string identificador = Guid.NewGuid().ToString("N");
+                nombreImagen = identificador + extension;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                Console.WriteLine(
+                    "No tenés permiso para leer la imagen. El alta no fue enviada.");
+                return;
+            }
+            catch (IOException ex)
+            {
+                Console.WriteLine(
+                    $"No se pudo leer la imagen: {ex.Message}. El alta no fue enviada.");
+                return;
+            }
+            catch (ArgumentException ex)
+            {
+                Console.WriteLine(
+                    $"La ruta no es válida: {ex.Message}. El alta no fue enviada.");
+                return;
+            }
+            catch (NotSupportedException ex)
+            {
+                Console.WriteLine(
+                    $"La ruta no es compatible: {ex.Message}. El alta no fue enviada.");
+                return;
+            }
+        }
+
+        ModeloVehiculo modelo = new ModeloVehiculo
+        {
+            NombreModelo = nombre,
+            Descripcion = descripcion,
+            Precio = precio,
+            FechaEntregaPrometida = fechaEntrega,
+            StockInicial = stock,
+            NombreImagen = nombreImagen,
+            CreadoPorUsuario = usuario.NombreUsuario
+        };
+
+        // Aca se envia 
+        ModeloVehiculo creado = _servicio.AltaVehiculo(modelo, imagen);
+
+        Console.WriteLine(
+            $"Vehículo registrado correctamente. ID asignado: {creado.Id}");
+
+        Console.WriteLine(creado);
+    }
+
+    private static decimal LeerPrecio()
+    {
+        while (true)
+        {
+            string texto = LeerCampo(
+                "Precio, usando punto para decimales (ejemplo: 25000.50): ");
+
+            try
+            {
+                decimal precio = decimal.Parse(
+                    texto,
+                    NumberStyles.AllowDecimalPoint,
+                    CultureInfo.InvariantCulture);
+
+                if (precio > 0)
+                {
+                    return precio;
+                }
+
+                Console.WriteLine("El precio debe ser mayor que cero.");
+            }
+            catch (FormatException)
+            {
+                Console.WriteLine(
+                    "Ingresá un precio válido, con punto decimal y sin separadores de miles.");
+            }
+            catch (OverflowException)
+            {
+                Console.WriteLine("El precio ingresado es demasiado grande.");
+            }
+        }
+    }
+
+    private static DateTime LeerFechaEntrega()
+    {
+        while (true)
+        {
+            string texto = LeerCampo(
+                "Fecha de entrega prometida (dd/MM/yyyy): ");
+
+            try
+            {
+                DateTime fecha = DateTime.ParseExact(
+                    texto,
+                    "dd/MM/yyyy",
+                    CultureInfo.InvariantCulture);
+
+                return fecha;
+            }
+            catch (FormatException)
+            {
+                Console.WriteLine(
+                    "Ingresá una fecha válida, por ejemplo: 25/12/2026.");
+            }
+        }
+    }
+
+    private static int LeerStock()
+    {
+        while (true)
+        {
+            string texto = LeerCampo("Stock inicial: ");
+
+            try
+            {
+                int stock = int.Parse(texto);
+
+                if (stock >= 0)
+                {
+                    return stock;
+                }
+
+                Console.WriteLine("El stock no puede ser negativo.");
+            }
+            catch (FormatException)
+            {
+                Console.WriteLine("Ingresá un número entero.");
+            }
+            catch (OverflowException)
+            {
+                Console.WriteLine("El stock ingresado es demasiado grande.");
+            }
+        }
     }
 
     private static string LeerCampo(string mensaje)
