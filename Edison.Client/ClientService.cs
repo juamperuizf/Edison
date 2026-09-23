@@ -1,4 +1,5 @@
 using System.IO;
+using System.Linq;
 using System.Net.Sockets;
 using System.Text;
 using Edison.Network;
@@ -116,19 +117,62 @@ public class ClientService
                 "El servidor envió una trama que no es una respuesta.");
         }
 
-        if (respuesta.Cmd == ProtocolConstants.RES_ERROR)
+        if (respuesta.Cmd != comando)
         {
-            string mensaje = Encoding.UTF8.GetString(respuesta.Data);
+            throw new InvalidDataException(
+                "El servidor respondió con un comando distinto al solicitado.");
+        }
 
+        byte[] payload = InterpretarEstado(respuesta.Data);
+
+        return new Frame(respuesta.Header, respuesta.Cmd, payload);
+    }
+
+    // Interpreta el estado ("OK" / "OK|<payload>" / "ER|<mensaje>") a nivel de bytes,
+    // sin decodificar todo DATOS, para dejar el camino listo a payloads binarios.
+    private static byte[] InterpretarEstado(byte[] datos)
+    {
+        byte[] prefijoOk = Encoding.UTF8.GetBytes(
+            ProtocolConstants.STATUS_OK + ProtocolConstants.SEPARATOR);
+        byte[] prefijoError = Encoding.UTF8.GetBytes(
+            ProtocolConstants.STATUS_ERROR + ProtocolConstants.SEPARATOR);
+        byte[] soloOk = Encoding.UTF8.GetBytes(ProtocolConstants.STATUS_OK);
+
+        if (EmpiezaCon(datos, soloOk) && datos.Length == soloOk.Length)
+        {
+            return Array.Empty<byte>();
+        }
+
+        if (EmpiezaCon(datos, prefijoOk))
+        {
+            return datos.Skip(prefijoOk.Length).ToArray();
+        }
+
+        if (EmpiezaCon(datos, prefijoError))
+        {
+            string mensaje = Encoding.UTF8.GetString(datos, prefijoError.Length, datos.Length - prefijoError.Length);
             throw new InvalidOperationException(mensaje);
         }
 
-        if (respuesta.Cmd != ProtocolConstants.RES_OK)
+        throw new InvalidDataException(
+            "El servidor envió un código de respuesta desconocido.");
+    }
+
+    private static bool EmpiezaCon(byte[] datos, byte[] prefijo)
+    {
+        if (datos.Length < prefijo.Length)
         {
-            throw new InvalidDataException(
-                "El servidor envió un código de respuesta desconocido.");
+            return false;
         }
 
-        return respuesta;
+        for (int i = 0; i < prefijo.Length; i++)
+        {
+            if (datos[i] != prefijo[i])
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }
