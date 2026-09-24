@@ -27,6 +27,10 @@ namespace Edison.Network
         public const string STATUS_ERROR = "ER";
         public const char SEPARATOR = '|';
 
+        // Separa registros dentro de un mismo DATOS (por ejemplo, un modelo por línea en el listado),
+        // así que tampoco puede aparecer adentro de un campo.
+        public const char LINE_SEPARATOR = '\n';
+
         // Códigos de Comando (CMD)
         public const short CMD_LOGIN = 1;
         public const short CMD_REGISTRO_USUARIO = 2;
@@ -39,5 +43,6 @@ namespace Edison.Network
         public const short CMD_RECHAZAR_RESERVA = 9;
         public const short CMD_COMPRAR_VEHICULO = 10;
         public const short CMD_HISTORIAL = 11;
+        public const short CMD_LOGOUT = 12;
     }
 }
