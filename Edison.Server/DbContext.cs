@@ -97,16 +97,29 @@ namespace Edison.Server
             }
         }
 
-        // Crea la reserva en estado Pendiente y descuenta la unidad disponible de forma atómica.
-        // Devuelve null si el modelo no existe o no tiene unidades disponibles.
-        public Reserva? Reservar(string nombreUsuario, int idModeloVehiculo)
+        // Crea la reserva en estado Pendiente sin tocar UnidadesDisponibles/UnidadesReservadas (CR5):
+        // el stock se descuenta recién al confirmarse, no al pedir. Devuelve null (con el motivo en
+        // mensajeError) si el modelo no existe o no tiene unidades disponibles en este momento; esto
+        // es solo un filtro de admisión, no reserva el cupo, así que dos pedidos concurrentes pueden
+        // quedar Pendientes por la misma última unidad y se resuelven al procesarse (ver
+        // ProcesarReservasPendientes).
+        public Reserva? Reservar(string nombreUsuario, int idModeloVehiculo, out string mensajeError)
         {
             lock (_padlock)
             {
+                mensajeError = string.Empty;
+
                 ModeloVehiculo? modelo = _modelosVehiculo.FirstOrDefault(m => m.Id == idModeloVehiculo);
 
-                if (modelo == null || modelo.UnidadesDisponibles <= 0)
+                if (modelo == null)
                 {
+                    mensajeError = "El modelo no existe.";
+                    return null;
+                }
+
+                if (modelo.UnidadesDisponibles <= 0)
+                {
+                    mensajeError = "No hay unidades disponibles para reservar.";
                     return null;
                 }
 
@@ -116,8 +129,6 @@ namespace Edison.Server
                     idReserva, nombreUsuario, idModeloVehiculo, modelo.NombreModelo, ahora, ahora, EstadoReserva.Pendiente);
 
                 _reservas.Add(reserva);
-                modelo.UnidadesDisponibles--;
-                modelo.UnidadesReservadas++;
 
                 RegistrarActividad(nombreUsuario, TipoActividad.ReservaHecha,
                     $"Reserva del modelo {modelo.NombreModelo}");
@@ -126,23 +137,35 @@ namespace Edison.Server
             }
         }
 
-        // Llamado periódicamente por el hilo de fondo del servidor (CR5).
-        // Confirma o rechaza cada reserva Pendiente según la disponibilidad actual del modelo asociado.
-        public void ProcesarReservasPendientes()
+        // Llamado periódicamente por el hilo de fondo del servidor (CR5). Resuelve las reservas
+        // Pendientes que ya cumplieron 'tiempoResolucion' desde su FechaSolicitud, en ese orden
+        // (las más viejas primero), para que la última unidad disponible se la lleve la reserva
+        // más antigua entre las que compiten por el mismo modelo.
+        public void ProcesarReservasPendientes(TimeSpan tiempoResolucion)
         {
             lock (_padlock)
             {
-                foreach (Reserva reserva in _reservas)
+                DateTime ahora = DateTime.Now;
+
+                List<Reserva> pendientes = _reservas
+                    .Where(r => r.Estado == EstadoReserva.Pendiente)
+                    .OrderBy(r => r.FechaSolicitud)
+                    .ToList();
+
+                foreach (Reserva reserva in pendientes)
                 {
-                    if (reserva.Estado != EstadoReserva.Pendiente)
+                    if (ahora - reserva.FechaSolicitud < tiempoResolucion)
                     {
                         continue;
                     }
 
                     ModeloVehiculo? modelo = _modelosVehiculo.FirstOrDefault(m => m.Id == reserva.IdModeloVehiculo);
 
-                    if (modelo != null)
+                    if (modelo != null && modelo.UnidadesDisponibles > 0)
                     {
+                        modelo.UnidadesDisponibles--;
+                        modelo.UnidadesReservadas++;
+
                         reserva.Estado = EstadoReserva.Confirmada;
                         reserva.UltimaActualizacion = DateTime.Now;
 
@@ -151,11 +174,13 @@ namespace Edison.Server
                     }
                     else
                     {
+                        string motivo = modelo == null ? "el modelo ya no existe" : "sin unidades disponibles";
+
                         reserva.Estado = EstadoReserva.Rechazada;
                         reserva.UltimaActualizacion = DateTime.Now;
 
                         RegistrarActividad(reserva.NombreUsuario, TipoActividad.ReservaRechazada,
-                            $"Reserva #{reserva.Id} rechazada: el modelo {reserva.NombreModelo} ya no existe");
+                            $"Reserva #{reserva.Id} rechazada: {motivo}");
                     }
                 }
             }
@@ -172,7 +197,8 @@ namespace Edison.Server
         }
 
         // Modifica los datos de un modelo existente (CR3). Solo el usuario creador o un administrador pueden
-        // hacerlo, y el nuevo stock no puede quedar por debajo de las reservas activas vigentes.
+        // hacerlo, y el nuevo stock no puede quedar por debajo de las reservas Confirmadas (CR5): las
+        // Pendientes todavía no afectan al stock y pueden terminar rechazadas cuando se procesen.
         public bool ModificarModeloVehiculo(
             int idModeloVehiculo,
             string descripcion,
@@ -201,13 +227,13 @@ namespace Edison.Server
                     return false;
                 }
 
-                int reservasActivas = _reservas.Count(r => r.IdModeloVehiculo == idModeloVehiculo &&
-                    (r.Estado == EstadoReserva.Pendiente || r.Estado == EstadoReserva.Confirmada));
+                int confirmadas = _reservas.Count(r => r.IdModeloVehiculo == idModeloVehiculo &&
+                    r.Estado == EstadoReserva.Confirmada);
 
-                if (nuevoStock < reservasActivas)
+                if (nuevoStock < confirmadas)
                 {
                     mensajeError =
-                        $"El nuevo stock ({nuevoStock}) no puede ser menor a las reservas vigentes ({reservasActivas}).";
+                        $"El nuevo stock ({nuevoStock}) no puede ser menor a las reservas confirmadas ({confirmadas}).";
                     return false;
                 }
 
@@ -215,7 +241,8 @@ namespace Edison.Server
                 modelo.Precio = precio;
                 modelo.FechaEntregaPrometida = fechaEntregaPrometida;
                 modelo.StockInicial = nuevoStock;
-                modelo.UnidadesDisponibles = nuevoStock - reservasActivas;
+                modelo.UnidadesDisponibles = nuevoStock - confirmadas;
+                modelo.UnidadesReservadas = confirmadas;
 
                 if (!string.IsNullOrWhiteSpace(nombreImagenNueva))
                 {

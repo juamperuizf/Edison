@@ -16,7 +16,8 @@ class Server
 {
     private const string IP_POR_DEFECTO = "127.0.0.1";
     private const int PUERTO_POR_DEFECTO = 8000;
-    private const int TIEMPO_TIMER_MS_POR_DEFECTO = 10000;
+    private const int TIEMPO_RESERVA_SEGUNDOS_POR_DEFECTO = 10;
+    private const int TIEMPO_ENTRE_CICLOS_MS = 1000;
 
     // Banderas de control de los bucles del servidor (SR4): permiten un cierre controlado
     // en vez de bucles while (true) que solo terminan matando el proceso.
@@ -31,9 +32,11 @@ class Server
             ? puertoConfig
             : PUERTO_POR_DEFECTO;
 
-        int tiempoTimerMs = int.TryParse(ConfigurationManager.AppSettings["TiempoTimerMs"], out int tiempoConfig)
-            ? tiempoConfig
-            : TIEMPO_TIMER_MS_POR_DEFECTO;
+        int tiempoReservaSegundos =
+            int.TryParse(ConfigurationManager.AppSettings["TiempoReservaSegundos"], out int tiempoConfig) &&
+            tiempoConfig > 0
+                ? tiempoConfig
+                : TIEMPO_RESERVA_SEGUNDOS_POR_DEFECTO;
 
         IPEndPoint localEndPoint = new IPEndPoint(IPAddress.Parse(ip), puerto);
         Socket serverSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
@@ -44,21 +47,25 @@ class Server
         serverSocket.Listen(10);
         Console.WriteLine($"Escuchando en puerto: {localEndPoint.Port}");
 
-        // Hilo de fondo que procesa reservas pendientes cada 'tiempoTimerMs'
+        // Hilo de fondo que resuelve reservas Pendientes (CR5). Se despierta cada segundo para
+        // detectar con precisión de 1 s las reservas que ya cumplieron 'tiempoReservaSegundos'
+        // desde su FechaSolicitud, en vez de dormir todo ese tiempo de una vez.
+        TimeSpan tiempoResolucion = TimeSpan.FromSeconds(tiempoReservaSegundos);
+
         Thread timerThread = new Thread(() =>
         {
             while (_ejecutandoTimer)
             {
                 try
                 {
-                    DbContext.Instance.ProcesarReservasPendientes();
+                    DbContext.Instance.ProcesarReservasPendientes(tiempoResolucion);
                 }
                 catch (Exception ex)
                 {
                     Console.WriteLine($"Error procesando reservas pendientes: {ex.Message}");
                 }
 
-                Thread.Sleep(tiempoTimerMs);
+                Thread.Sleep(TIEMPO_ENTRE_CICLOS_MS);
             }
         });
         timerThread.IsBackground = true;
@@ -253,7 +260,7 @@ class Server
         string nombreUsuario = partes[0];
         int idModelo = int.Parse(partes[1]);
 
-        Reserva? reserva = DbContext.Instance.Reservar(nombreUsuario, idModelo);
+        Reserva? reserva = DbContext.Instance.Reservar(nombreUsuario, idModelo, out string mensajeError);
 
         if (reserva != null)
         {
@@ -261,7 +268,7 @@ class Server
         }
         else
         {
-            EnviarError(clientSocket, cmd, "No hay unidades disponibles para reservar.");
+            EnviarError(clientSocket, cmd, mensajeError);
         }
     }
 
