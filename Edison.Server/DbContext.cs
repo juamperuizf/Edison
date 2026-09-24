@@ -18,6 +18,13 @@ namespace Edison.Server
         private readonly List<Reserva> _reservas = new List<Reserva>();
         private readonly List<ActividadHistorial> _historialActividades = new List<ActividadHistorial>();
 
+        // Contadores que solo crecen: a diferencia de Max(id) + 1, no reusan un id ya entregado
+        // cuando se borra el elemento que tenía el id más alto. Se leen e incrementan siempre
+        // dentro de _padlock.
+        private int _proximoIdModelo = 1;
+        private int _proximoIdReserva = 1;
+        private int _proximoIdActividad = 1;
+
         private DbContext()
         {
         }
@@ -76,7 +83,7 @@ namespace Edison.Server
         {
             lock (_padlock)
             {
-                modelo.Id = ProximoId(_modelosVehiculo, m => m.Id);
+                modelo.Id = _proximoIdModelo++;
                 modelo.UnidadesDisponibles = modelo.StockInicial;
                 modelo.UnidadesReservadas = 0;
 
@@ -88,12 +95,15 @@ namespace Edison.Server
             }
         }
 
-        // Copia de los modelos actuales; nunca se expone la lista interna
-        public List<ModeloVehiculo> ObtenerModelosVehiculo()
+        // Arma el listado (un ModeloVehiculo.Serialize() por línea, igual formato que antes) dentro
+        // del lock. Antes se devolvían los mismos objetos ModeloVehiculo que muta el resto de los
+        // métodos y se serializaban afuera del lock, así que un hilo podía leer un modelo a medio
+        // modificar (por ejemplo, mientras se confirma una reserva).
+        public string ObtenerListadoVehiculos()
         {
             lock (_padlock)
             {
-                return new List<ModeloVehiculo>(_modelosVehiculo);
+                return string.Join("\n", _modelosVehiculo.Select(m => m.Serialize()));
             }
         }
 
@@ -124,7 +134,7 @@ namespace Edison.Server
                 }
 
                 DateTime ahora = DateTime.Now;
-                int idReserva = ProximoId(_reservas, r => r.Id);
+                int idReserva = _proximoIdReserva++;
                 Reserva reserva = new Reserva(
                     idReserva, nombreUsuario, idModeloVehiculo, modelo.NombreModelo, ahora, ahora, EstadoReserva.Pendiente);
 
@@ -191,9 +201,15 @@ namespace Edison.Server
         {
             lock (_padlock)
             {
-                return _reservas.Any(r => r.IdModeloVehiculo == idModeloVehiculo &&
-                    (r.Estado == EstadoReserva.Pendiente || r.Estado == EstadoReserva.Confirmada));
+                return TieneReservasActivasSinLock(idModeloVehiculo);
             }
+        }
+
+        // Asume que quien la llama ya tiene el lock tomado
+        private bool TieneReservasActivasSinLock(int idModeloVehiculo)
+        {
+            return _reservas.Any(r => r.IdModeloVehiculo == idModeloVehiculo &&
+                (r.Estado == EstadoReserva.Pendiente || r.Estado == EstadoReserva.Confirmada));
         }
 
         // Modifica los datos de un modelo existente (CR3). Solo el usuario creador o un administrador pueden
@@ -284,7 +300,7 @@ namespace Edison.Server
                     return false;
                 }
 
-                if (TieneReservasActivas(idModeloVehiculo))
+                if (TieneReservasActivasSinLock(idModeloVehiculo))
                 {
                     mensajeError = "No se puede eliminar el modelo: existen reservas activas asociadas.";
                     return false;
@@ -315,13 +331,8 @@ namespace Edison.Server
         // Asume que quien la llama ya tiene el lock tomado
         private void RegistrarActividad(string nombreUsuario, TipoActividad tipo, string detalle)
         {
-            int idHistorial = ProximoId(_historialActividades, h => h.Id);
+            int idHistorial = _proximoIdActividad++;
             _historialActividades.Add(new ActividadHistorial(idHistorial, nombreUsuario, tipo, detalle, DateTime.Now));
-        }
-
-        private static int ProximoId<T>(List<T> lista, Func<T, int> idSelector)
-        {
-            return lista.Count > 0 ? lista.Max(idSelector) + 1 : 1;
         }
     }
 }

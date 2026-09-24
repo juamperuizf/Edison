@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Configuration;
 using System.Globalization;
 using System.IO;
@@ -20,9 +21,15 @@ class Server
     private const int TIEMPO_ENTRE_CICLOS_MS = 1000;
 
     // Banderas de control de los bucles del servidor (SR4): permiten un cierre controlado
-    // en vez de bucles while (true) que solo terminan matando el proceso.
-    private static bool _servidorActivo = true;
-    private static bool _ejecutandoTimer = true;
+    // en vez de bucles while (true) que solo terminan matando el proceso. volatile porque se
+    // escriben desde el hilo de consola y se leen desde el hilo principal y el del timer (S12).
+    private static volatile bool _servidorActivo = true;
+    private static volatile bool _ejecutandoTimer = true;
+
+    // Sockets de clientes actualmente conectados, para poder cerrarlos al apagar el servidor (S12).
+    // Protegidos por su propio lock, separado de _padlock (que es de DbContext).
+    private static readonly object _clientesLock = new object();
+    private static readonly List<Socket> _clientesConectados = new List<Socket>();
 
     static void Main(string[] args)
     {
@@ -82,7 +89,16 @@ class Server
             {
                 // acción bloqueante, no va a hacer nada de acá abajo hasta que llegue conexión
                 Socket clientSocket = serverSocket.Accept();
-                new Thread(() => HandleClient(clientSocket)).Start();
+
+                if (RegistrarCliente(clientSocket))
+                {
+                    new Thread(() => HandleClient(clientSocket)).Start();
+                }
+                else
+                {
+                    // El servidor ya empezó a apagarse justo cuando llegó esta conexión
+                    NetworkHelper.CerrarSocket(clientSocket);
+                }
             }
             catch (SocketException)
             {
@@ -98,7 +114,8 @@ class Server
     }
 
     // Espera un comando por consola para apagar el servidor de forma controlada (SR4):
-    // corta las banderas de los bucles y cierra el socket de escucha para desbloquear el Accept().
+    // corta las banderas de los bucles, cierra el socket de escucha para desbloquear el Accept()
+    // y cierra los sockets de los clientes conectados para desbloquear sus Receive (S12).
     private static void EscucharApagado(Socket serverSocket)
     {
         Console.WriteLine("Escriba 'q' y presione Enter para apagar el servidor.");
@@ -108,13 +125,61 @@ class Server
         {
             string? comando = Console.ReadLine();
 
-            if (comando != null && comando.Trim().Equals("q", StringComparison.OrdinalIgnoreCase))
+            if (comando == null)
+            {
+                // Consola cerrada (por ejemplo, entrada redirigida que llegó a su fin): este hilo
+                // no tiene más nada que escuchar, pero el servidor sigue corriendo.
+                escuchandoConsola = false;
+            }
+            else if (comando.Trim().Equals("q", StringComparison.OrdinalIgnoreCase))
             {
                 escuchandoConsola = false;
                 _servidorActivo = false;
                 _ejecutandoTimer = false;
                 serverSocket.Close();
+                CerrarClientesConectados();
             }
+        }
+    }
+
+    // Agrega el socket a la lista de clientes conectados. Devuelve false (sin agregarlo) si el
+    // servidor ya empezó a apagarse, para que el llamador lo cierre sin llegar a atenderlo.
+    private static bool RegistrarCliente(Socket clientSocket)
+    {
+        lock (_clientesLock)
+        {
+            if (!_servidorActivo)
+            {
+                return false;
+            }
+
+            _clientesConectados.Add(clientSocket);
+            return true;
+        }
+    }
+
+    private static void QuitarCliente(Socket clientSocket)
+    {
+        lock (_clientesLock)
+        {
+            _clientesConectados.Remove(clientSocket);
+        }
+    }
+
+    // Copia la lista dentro del lock y cierra cada socket afuera: cerrar un socket puede tardar
+    // (Shutdown negocia con el otro extremo) y no hay razón para tener el lock tomado mientras tanto.
+    private static void CerrarClientesConectados()
+    {
+        List<Socket> clientes;
+
+        lock (_clientesLock)
+        {
+            clientes = new List<Socket>(_clientesConectados);
+        }
+
+        foreach (Socket cliente in clientes)
+        {
+            NetworkHelper.CerrarSocket(cliente);
         }
     }
 
@@ -123,70 +188,98 @@ class Server
         Console.WriteLine($"Cliente conectado desde: {clientSocket.RemoteEndPoint}");
         bool conectado = true;
 
-        while (conectado)
+        try
         {
-            try
+            while (conectado)
             {
-                Frame requestFrame = Frame.Receive(clientSocket);
-                ProcesarComando(clientSocket, requestFrame);
-            }
-            catch (SocketException ex)
-            {
-                Console.WriteLine($"Cliente desconectado: {ex.Message}");
-                conectado = false;
-            }
-            catch (ProtocolException ex)
-            {
-                Console.WriteLine($"Trama malformada, se corta la conexión con el cliente: {ex.Message}");
-                conectado = false;
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Frame inválido o error inesperado atendiendo al cliente: {ex.Message}");
-                conectado = false;
+                try
+                {
+                    Frame requestFrame = Frame.Receive(clientSocket);
+                    ProcesarComando(clientSocket, requestFrame);
+                }
+                catch (SocketException ex)
+                {
+                    Console.WriteLine(_servidorActivo
+                        ? $"Cliente desconectado: {ex.Message}"
+                        : "Conexión cerrada por apagado del servidor.");
+                    conectado = false;
+                }
+                catch (ObjectDisposedException)
+                {
+                    Console.WriteLine(_servidorActivo
+                        ? "Error inesperado: el socket ya estaba liberado."
+                        : "Conexión cerrada por apagado del servidor.");
+                    conectado = false;
+                }
+                catch (ProtocolException ex)
+                {
+                    Console.WriteLine($"Trama malformada, se corta la conexión con el cliente: {ex.Message}");
+                    conectado = false;
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"Frame inválido o error inesperado atendiendo al cliente: {ex.Message}");
+                    conectado = false;
+                }
             }
         }
-
-        NetworkHelper.CerrarSocket(clientSocket);
+        finally
+        {
+            QuitarCliente(clientSocket);
+            NetworkHelper.CerrarSocket(clientSocket);
+        }
     }
 
     private static void ProcesarComando(Socket clientSocket, Frame requestFrame)
     {
         short cmd = requestFrame.Cmd;
 
-        switch (cmd)
+        // Datos de negocio mal formados (campos faltantes, números o fechas inválidas) responden ER
+        // y la conexión sigue abierta: la trama en sí es válida, solo el contenido no lo es.
+        // SocketException y ProtocolException no se atrapan acá: siguen subiendo y cortan la
+        // conexión en HandleClient, igual que cualquier otra excepción no prevista, porque ahí no
+        // sabemos en qué estado quedó el stream.
+        try
         {
-            case ProtocolConstants.CMD_LOGIN:
-                ManejarLogin(clientSocket, cmd, requestFrame.Data);
-                break;
+            switch (cmd)
+            {
+                case ProtocolConstants.CMD_LOGIN:
+                    ManejarLogin(clientSocket, cmd, requestFrame.Data);
+                    break;
 
-            case ProtocolConstants.CMD_REGISTRO_USUARIO:
-                ManejarRegistro(clientSocket, cmd, requestFrame.Data);
-                break;
+                case ProtocolConstants.CMD_REGISTRO_USUARIO:
+                    ManejarRegistro(clientSocket, cmd, requestFrame.Data);
+                    break;
 
-            case ProtocolConstants.CMD_ALTA_VEHICULO:
-                ManejarAltaVehiculo(clientSocket, cmd, requestFrame.Data);
-                break;
+                case ProtocolConstants.CMD_ALTA_VEHICULO:
+                    ManejarAltaVehiculo(clientSocket, cmd, requestFrame.Data);
+                    break;
 
-            case ProtocolConstants.CMD_LISTAR_VEHICULOS:
-                ManejarListarVehiculos(clientSocket, cmd);
-                break;
+                case ProtocolConstants.CMD_LISTAR_VEHICULOS:
+                    ManejarListarVehiculos(clientSocket, cmd);
+                    break;
 
-            case ProtocolConstants.CMD_RESERVAR:
-                ManejarReservar(clientSocket, cmd, requestFrame.Data);
-                break;
+                case ProtocolConstants.CMD_RESERVAR:
+                    ManejarReservar(clientSocket, cmd, requestFrame.Data);
+                    break;
 
-            case ProtocolConstants.CMD_MODIFICAR_VEHICULO:
-                ManejarModificarVehiculo(clientSocket, cmd, requestFrame.Data);
-                break;
+                case ProtocolConstants.CMD_MODIFICAR_VEHICULO:
+                    ManejarModificarVehiculo(clientSocket, cmd, requestFrame.Data);
+                    break;
 
-            case ProtocolConstants.CMD_ELIMINAR_VEHICULO:
-                ManejarEliminarVehiculo(clientSocket, cmd, requestFrame.Data);
-                break;
+                case ProtocolConstants.CMD_ELIMINAR_VEHICULO:
+                    ManejarEliminarVehiculo(clientSocket, cmd, requestFrame.Data);
+                    break;
 
-            default:
-                EnviarError(clientSocket, cmd, "Comando no soportado.");
-                break;
+                default:
+                    EnviarError(clientSocket, cmd, "Comando no soportado.");
+                    break;
+            }
+        }
+        catch (Exception ex) when (ex is FormatException or IndexOutOfRangeException or OverflowException or ArgumentException)
+        {
+            Console.WriteLine($"Datos inválidos en el pedido (cmd={cmd}): {ex.Message}");
+            EnviarError(clientSocket, cmd, "Datos inválidos en el pedido.");
         }
     }
 
@@ -249,7 +342,7 @@ class Server
     // Sin payload. Respuesta: modelos serializados, uno por línea
     private static void ManejarListarVehiculos(Socket clientSocket, short cmd)
     {
-        string listado = string.Join("\n", DbContext.Instance.ObtenerModelosVehiculo().Select(m => m.Serialize()));
+        string listado = DbContext.Instance.ObtenerListadoVehiculos();
         EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(listado));
     }
 
