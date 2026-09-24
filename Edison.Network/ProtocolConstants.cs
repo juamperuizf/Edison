@@ -44,5 +44,6 @@ namespace Edison.Network
         public const short CMD_COMPRAR_VEHICULO = 10;
         public const short CMD_HISTORIAL = 11;
         public const short CMD_LOGOUT = 12;
+        public const short CMD_MIS_RESERVAS = 17;
     }
 }

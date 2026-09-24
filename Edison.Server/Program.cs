@@ -280,7 +280,11 @@ class Server
                     break;
 
                 case ProtocolConstants.CMD_RESERVAR:
-                    ManejarReservar(clientSocket, cmd, requestFrame.Data, sesion);
+                    ReservasHandlers.ManejarReservar(clientSocket, cmd, requestFrame.Data, sesion);
+                    break;
+
+                case ProtocolConstants.CMD_MIS_RESERVAS:
+                    ReservasHandlers.ManejarMisReservas(clientSocket, cmd, sesion);
                     break;
 
                 case ProtocolConstants.CMD_MODIFICAR_VEHICULO:
@@ -329,23 +333,6 @@ class Server
     {
         string listado = DbContext.Instance.ObtenerListadoVehiculos();
         Respuestas.EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(listado));
-    }
-
-    // Payload: IdModeloVehiculo. El usuario es el de la sesión, nunca viaja en el payload.
-    private static void ManejarReservar(Socket clientSocket, short cmd, byte[] data, SesionCliente sesion)
-    {
-        int idModelo = int.Parse(Encoding.UTF8.GetString(data), CultureInfo.InvariantCulture);
-
-        Reserva? reserva = DbContext.Instance.Reservar(sesion.NombreUsuario!, idModelo, out string mensajeError);
-
-        if (reserva != null)
-        {
-            Respuestas.EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(reserva.Serialize()));
-        }
-        else
-        {
-            Respuestas.EnviarError(clientSocket, cmd, mensajeError);
-        }
     }
 
     // Payload: IdModelo|Descripcion|Precio|FechaEntregaPrometida|NuevoStock|NombreImagenNueva.
