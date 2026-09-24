@@ -8,7 +8,7 @@ namespace Edison.Server
     // Singleton thread-safe que mantiene el estado del servidor en memoria.
     // Toda la mutua exclusión queda encapsulada acá: cada método público hace su propio lock(_padlock),
     // las listas son privadas y nunca salen del objeto sin copiarse.
-    public class DbContext
+    public sealed class DbContext
     {
         private static readonly object _padlock = new object();
         private static DbContext? _instance;
@@ -45,45 +45,50 @@ namespace Edison.Server
             }
         }
 
-        // Devuelve el usuario si NombreUsuario/Contrasena coinciden; null si no hay match.
-        // Deja registro en el historial cuando el login es exitoso.
-        public Usuario? ValidarLogin(string nombreUsuario, string contrasena)
+        // Devuelve true si NombreUsuario/Contrasena coinciden. Devuelve bool y no el Usuario guardado
+        // para no sacar referencias de la lista compartida fuera del lock (mismo criterio que
+        // ObtenerListadoVehiculos). Deja registro en el historial cuando el login es exitoso.
+        public bool ValidarLogin(string nombreUsuario, string contrasena)
         {
             lock (_padlock)
             {
-                Usuario? usuario = _usuarios.FirstOrDefault(u =>
+                bool valido = _usuarios.Any(u =>
                     u.NombreUsuario == nombreUsuario && u.Contrasena == contrasena);
 
-                if (usuario != null)
+                if (valido)
                 {
                     RegistrarActividad(nombreUsuario, TipoActividad.InicioSesion, "Inicio de sesión");
                 }
 
-                return usuario;
+                return valido;
             }
         }
 
-        // Devuelve false si el nombre de usuario ya existe
-        public bool RegistrarUsuario(Usuario usuario)
+        // Devuelve false si el nombre de usuario ya existe (la comparación distingue mayúsculas).
+        // El Usuario se crea acá adentro: nadie de afuera tiene una referencia al objeto guardado.
+        public bool RegistrarUsuario(string nombreUsuario, string contrasena)
         {
             lock (_padlock)
             {
-                if (_usuarios.Any(u => u.NombreUsuario == usuario.NombreUsuario))
+                if (_usuarios.Any(u => u.NombreUsuario == nombreUsuario))
                 {
                     return false;
                 }
 
-                _usuarios.Add(usuario);
+                _usuarios.Add(new Usuario(nombreUsuario, contrasena));
                 return true;
             }
         }
 
-        // Asigna Id y unidades iniciales, agrega el modelo y deja registro en el historial
-        public ModeloVehiculo AgregarModeloVehiculo(ModeloVehiculo modelo)
+        // Asigna Id, creador y unidades iniciales, agrega el modelo y deja registro en el historial.
+        // El creador sale de la sesión del servidor: lo que haya mandado el cliente en
+        // CreadoPorUsuario se pisa, porque si no cualquiera podría crear modelos a nombre de otro.
+        public ModeloVehiculo AgregarModeloVehiculo(ModeloVehiculo modelo, string creadoPorUsuario)
         {
             lock (_padlock)
             {
                 modelo.Id = _proximoIdModelo++;
+                modelo.CreadoPorUsuario = creadoPorUsuario;
                 modelo.UnidadesDisponibles = modelo.StockInicial;
                 modelo.UnidadesReservadas = 0;
 
@@ -212,7 +217,7 @@ namespace Edison.Server
                 (r.Estado == EstadoReserva.Pendiente || r.Estado == EstadoReserva.Confirmada));
         }
 
-        // Modifica los datos de un modelo existente (CR3). Solo el usuario creador o un administrador pueden
+        // Modifica los datos de un modelo existente (CR3). Solo el usuario creador puede
         // hacerlo, y el nuevo stock no puede quedar por debajo de las reservas Confirmadas (CR5): las
         // Pendientes todavía no afectan al stock y pueden terminar rechazadas cuando se procesen.
         public bool ModificarModeloVehiculo(
@@ -237,9 +242,9 @@ namespace Edison.Server
                     return false;
                 }
 
-                if (!EsCreadorOAdministrador(modelo, usuarioSolicitante))
+                if (!EsCreador(modelo, usuarioSolicitante))
                 {
-                    mensajeError = "Solo el usuario que creó el modelo o un administrador pueden modificarlo.";
+                    mensajeError = "Solo el usuario que creó el modelo puede modificarlo.";
                     return false;
                 }
 
@@ -294,9 +299,9 @@ namespace Edison.Server
                     return false;
                 }
 
-                if (!EsCreadorOAdministrador(modelo, usuarioSolicitante))
+                if (!EsCreador(modelo, usuarioSolicitante))
                 {
-                    mensajeError = "Solo el usuario que creó el modelo o un administrador pueden eliminarlo.";
+                    mensajeError = "Solo el usuario que creó el modelo puede eliminarlo.";
                     return false;
                 }
 
@@ -316,16 +321,10 @@ namespace Edison.Server
             }
         }
 
-        // Asume que quien la llama ya tiene el lock tomado
-        private bool EsCreadorOAdministrador(ModeloVehiculo modelo, string usuarioSolicitante)
+        // Asume que quien la llama ya tiene el lock tomado (lee CreadoPorUsuario de un modelo de la lista)
+        private static bool EsCreador(ModeloVehiculo modelo, string usuarioSolicitante)
         {
-            if (modelo.CreadoPorUsuario == usuarioSolicitante)
-            {
-                return true;
-            }
-
-            Usuario? usuario = _usuarios.FirstOrDefault(u => u.NombreUsuario == usuarioSolicitante);
-            return usuario != null && usuario.EsAdministrador;
+            return modelo.CreadoPorUsuario == usuarioSolicitante;
         }
 
         // Asume que quien la llama ya tiene el lock tomado
