@@ -6,4 +6,5 @@ public class ConfigKeys
     public const string LocalPort = "LocalPort";
     public const string ServerIp = "ServerIp";
     public const string ServerPort = "ServerPort";
+    public const string TiempoReservaSegundos = "TiempoReservaSegundos";
 }
