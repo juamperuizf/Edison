@@ -95,12 +95,15 @@ namespace Edison.Server
             }
         }
 
-        // Copia de los modelos actuales; nunca se expone la lista interna
-        public List<ModeloVehiculo> ObtenerModelosVehiculo()
+        // Arma el listado (un ModeloVehiculo.Serialize() por línea, igual formato que antes) dentro
+        // del lock. Antes se devolvían los mismos objetos ModeloVehiculo que muta el resto de los
+        // métodos y se serializaban afuera del lock, así que un hilo podía leer un modelo a medio
+        // modificar (por ejemplo, mientras se confirma una reserva).
+        public string ObtenerListadoVehiculos()
         {
             lock (_padlock)
             {
-                return new List<ModeloVehiculo>(_modelosVehiculo);
+                return string.Join("\n", _modelosVehiculo.Select(m => m.Serialize()));
             }
         }
 

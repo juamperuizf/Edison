@@ -249,7 +249,7 @@ class Server
     // Sin payload. Respuesta: modelos serializados, uno por línea
     private static void ManejarListarVehiculos(Socket clientSocket, short cmd)
     {
-        string listado = string.Join("\n", DbContext.Instance.ObtenerModelosVehiculo().Select(m => m.Serialize()));
+        string listado = DbContext.Instance.ObtenerListadoVehiculos();
         EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(listado));
     }
 
