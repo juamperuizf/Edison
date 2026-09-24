@@ -87,6 +87,10 @@ class Program
         {
             Console.WriteLine($"Error de conexión: {ex.Message}");
         }
+        catch (ProtocolException ex)
+        {
+            Console.WriteLine($"Error de protocolo, se cierra la conexión: {ex.Message}");
+        }
         catch (IOException ex)
         {
             Console.WriteLine($"Error de comunicación: {ex.Message}");
