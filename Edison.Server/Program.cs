@@ -154,39 +154,52 @@ class Server
     {
         short cmd = requestFrame.Cmd;
 
-        switch (cmd)
+        // Datos de negocio mal formados (campos faltantes, números o fechas inválidas) responden ER
+        // y la conexión sigue abierta: la trama en sí es válida, solo el contenido no lo es.
+        // SocketException y ProtocolException no se atrapan acá: siguen subiendo y cortan la
+        // conexión en HandleClient, igual que cualquier otra excepción no prevista, porque ahí no
+        // sabemos en qué estado quedó el stream.
+        try
         {
-            case ProtocolConstants.CMD_LOGIN:
-                ManejarLogin(clientSocket, cmd, requestFrame.Data);
-                break;
+            switch (cmd)
+            {
+                case ProtocolConstants.CMD_LOGIN:
+                    ManejarLogin(clientSocket, cmd, requestFrame.Data);
+                    break;
 
-            case ProtocolConstants.CMD_REGISTRO_USUARIO:
-                ManejarRegistro(clientSocket, cmd, requestFrame.Data);
-                break;
+                case ProtocolConstants.CMD_REGISTRO_USUARIO:
+                    ManejarRegistro(clientSocket, cmd, requestFrame.Data);
+                    break;
 
-            case ProtocolConstants.CMD_ALTA_VEHICULO:
-                ManejarAltaVehiculo(clientSocket, cmd, requestFrame.Data);
-                break;
+                case ProtocolConstants.CMD_ALTA_VEHICULO:
+                    ManejarAltaVehiculo(clientSocket, cmd, requestFrame.Data);
+                    break;
 
-            case ProtocolConstants.CMD_LISTAR_VEHICULOS:
-                ManejarListarVehiculos(clientSocket, cmd);
-                break;
+                case ProtocolConstants.CMD_LISTAR_VEHICULOS:
+                    ManejarListarVehiculos(clientSocket, cmd);
+                    break;
 
-            case ProtocolConstants.CMD_RESERVAR:
-                ManejarReservar(clientSocket, cmd, requestFrame.Data);
-                break;
+                case ProtocolConstants.CMD_RESERVAR:
+                    ManejarReservar(clientSocket, cmd, requestFrame.Data);
+                    break;
 
-            case ProtocolConstants.CMD_MODIFICAR_VEHICULO:
-                ManejarModificarVehiculo(clientSocket, cmd, requestFrame.Data);
-                break;
+                case ProtocolConstants.CMD_MODIFICAR_VEHICULO:
+                    ManejarModificarVehiculo(clientSocket, cmd, requestFrame.Data);
+                    break;
 
-            case ProtocolConstants.CMD_ELIMINAR_VEHICULO:
-                ManejarEliminarVehiculo(clientSocket, cmd, requestFrame.Data);
-                break;
+                case ProtocolConstants.CMD_ELIMINAR_VEHICULO:
+                    ManejarEliminarVehiculo(clientSocket, cmd, requestFrame.Data);
+                    break;
 
-            default:
-                EnviarError(clientSocket, cmd, "Comando no soportado.");
-                break;
+                default:
+                    EnviarError(clientSocket, cmd, "Comando no soportado.");
+                    break;
+            }
+        }
+        catch (Exception ex) when (ex is FormatException or IndexOutOfRangeException or OverflowException or ArgumentException)
+        {
+            Console.WriteLine($"Datos inválidos en el pedido (cmd={cmd}): {ex.Message}");
+            EnviarError(clientSocket, cmd, "Datos inválidos en el pedido.");
         }
     }
 
