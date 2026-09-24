@@ -272,14 +272,14 @@ class Server
                     break;
 
                 default:
-                    EnviarError(clientSocket, cmd, "Comando no soportado.");
+                    Respuestas.EnviarError(clientSocket, cmd, "Comando no soportado.");
                     break;
             }
         }
         catch (Exception ex) when (ex is FormatException or IndexOutOfRangeException or OverflowException or ArgumentException)
         {
             Console.WriteLine($"Datos inválidos en el pedido (cmd={cmd}): {ex.Message}");
-            EnviarError(clientSocket, cmd, "Datos inválidos en el pedido.");
+            Respuestas.EnviarError(clientSocket, cmd, "Datos inválidos en el pedido.");
         }
     }
 
@@ -294,11 +294,11 @@ class Server
 
         if (usuario != null)
         {
-            EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(usuario.Serialize()));
+            Respuestas.EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(usuario.Serialize()));
         }
         else
         {
-            EnviarError(clientSocket, cmd, "Usuario o contraseña incorrectos.");
+            Respuestas.EnviarError(clientSocket, cmd, "Usuario o contraseña incorrectos.");
         }
     }
 
@@ -310,11 +310,11 @@ class Server
 
         if (registrado)
         {
-            EnviarOk(clientSocket, cmd, Array.Empty<byte>());
+            Respuestas.EnviarOk(clientSocket, cmd, Array.Empty<byte>());
         }
         else
         {
-            EnviarError(clientSocket, cmd, "El nombre de usuario ya existe.");
+            Respuestas.EnviarError(clientSocket, cmd, "El nombre de usuario ya existe.");
         }
     }
 
@@ -336,14 +336,14 @@ class Server
             File.WriteAllBytes(Path.Combine(carpetaImagenes, modelo.NombreImagen), imagenBytes);
         }
 
-        EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(modelo.Serialize()));
+        Respuestas.EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(modelo.Serialize()));
     }
 
     // Sin payload. Respuesta: modelos serializados, uno por línea
     private static void ManejarListarVehiculos(Socket clientSocket, short cmd)
     {
         string listado = DbContext.Instance.ObtenerListadoVehiculos();
-        EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(listado));
+        Respuestas.EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(listado));
     }
 
     // Payload: NombreUsuario|IdModeloVehiculo
@@ -357,11 +357,11 @@ class Server
 
         if (reserva != null)
         {
-            EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(reserva.Serialize()));
+            Respuestas.EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(reserva.Serialize()));
         }
         else
         {
-            EnviarError(clientSocket, cmd, mensajeError);
+            Respuestas.EnviarError(clientSocket, cmd, mensajeError);
         }
     }
 
@@ -384,11 +384,11 @@ class Server
 
         if (exito)
         {
-            EnviarOk(clientSocket, cmd, Array.Empty<byte>());
+            Respuestas.EnviarOk(clientSocket, cmd, Array.Empty<byte>());
         }
         else
         {
-            EnviarError(clientSocket, cmd, mensajeError);
+            Respuestas.EnviarError(clientSocket, cmd, mensajeError);
         }
     }
 
@@ -404,7 +404,7 @@ class Server
 
         if (!exito)
         {
-            EnviarError(clientSocket, cmd, mensajeError);
+            Respuestas.EnviarError(clientSocket, cmd, mensajeError);
             return;
         }
 
@@ -424,30 +424,6 @@ class Server
             }
         }
 
-        EnviarOk(clientSocket, cmd, Array.Empty<byte>());
-    }
-
-    // DATOS de la respuesta: "OK" si no hay payload, o "OK|<payload>" si lo hay
-    private static void EnviarOk(Socket clientSocket, short cmd, byte[] datos)
-    {
-        byte[] prefijo = Encoding.UTF8.GetBytes(
-            datos.Length == 0
-                ? ProtocolConstants.STATUS_OK
-                : ProtocolConstants.STATUS_OK + ProtocolConstants.SEPARATOR);
-
-        byte[] cuerpo = new byte[prefijo.Length + datos.Length];
-        prefijo.CopyTo(cuerpo, 0);
-        datos.CopyTo(cuerpo, prefijo.Length);
-
-        new Frame(ProtocolConstants.RES, cmd, cuerpo).Send(clientSocket);
-    }
-
-    // DATOS de la respuesta: "ER|<mensaje>"
-    private static void EnviarError(Socket clientSocket, short cmd, string mensaje)
-    {
-        byte[] cuerpo = Encoding.UTF8.GetBytes(
-            ProtocolConstants.STATUS_ERROR + ProtocolConstants.SEPARATOR + mensaje);
-
-        new Frame(ProtocolConstants.RES, cmd, cuerpo).Send(clientSocket);
+        Respuestas.EnviarOk(clientSocket, cmd, Array.Empty<byte>());
     }
 }
