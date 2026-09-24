@@ -7,7 +7,8 @@ namespace Edison.Client;
 public class ClientUI
 {
     private readonly ClientService _servicio;
-    private Usuario? _usuarioActual;
+    // Nombre del usuario con sesión abierta en el servidor; null si no hay sesión
+    private string? _usuarioActual;
     private bool _salir;
 
     public ClientUI(ClientService servicio)
@@ -69,10 +70,10 @@ public class ClientUI
         }
     }
 
-    private void MostrarMenuAutenticado(Usuario usuario)
+    private void MostrarMenuAutenticado(string usuario)
     {
         Console.WriteLine();
-        Console.WriteLine($"--- Sesión de {usuario.NombreUsuario} ---");
+        Console.WriteLine($"--- Sesión de {usuario} ---");
         Console.WriteLine("1 - Listar vehículos");
         Console.WriteLine("2 - Dar de alta un vehículo");
         Console.WriteLine("3 - Cerrar sesión");
@@ -130,14 +131,28 @@ public class ClientUI
 
         _usuarioActual = _servicio.Login(nombreUsuario, contrasena);
 
-        Console.WriteLine($"Bienvenido, {_usuarioActual.NombreUsuario}.");
+        Console.WriteLine($"Bienvenido, {_usuarioActual}.");
     }
 
     private void CerrarSesion()
     {
-        _usuarioActual = null;
+        // Si el servidor responde ER se muestra el motivo, pero la sesión local se
+        // limpia igual: quedarse "logueado" en el cliente sin poder cerrar sería peor.
+        // SocketException no se atrapa: si se cayó la conexión tiene que seguir subiendo.
+        try
+        {
+            _servicio.Logout();
+        }
+        catch (InvalidOperationException ex)
+        {
+            Console.WriteLine($"El servidor no pudo cerrar la sesión: {ex.Message}");
+        }
+        finally
+        {
+            _usuarioActual = null;
 
-        Console.WriteLine("Sesión cerrada en el cliente.");
+            Console.WriteLine("Sesión cerrada.");
+        }
     }
 
     private void ListarVehiculos()
@@ -159,7 +174,7 @@ public class ClientUI
         }
     }
 
-    private void AltaVehiculo(Usuario usuario)
+    private void AltaVehiculo(string usuario)
     {
         Console.WriteLine();
         Console.WriteLine("--- Alta de vehículo ---");
@@ -258,7 +273,9 @@ public class ClientUI
             FechaEntregaPrometida = fechaEntrega,
             StockInicial = stock,
             NombreImagen = nombreImagen,
-            CreadoPorUsuario = usuario.NombreUsuario
+            // El servidor lo pisa con el usuario de la sesión; se completa
+            // igual para que el modelo viaje con todos sus campos.
+            CreadoPorUsuario = usuario
         };
 
         // Aca se envia 

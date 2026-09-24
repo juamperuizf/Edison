@@ -16,35 +16,43 @@ public class ClientService
         _socket = socket;
     }
 
+    // Payload: usuario|contraseña
     public void Registrar(string nombreUsuario, string contrasena)
     {
-        Usuario usuario = new Usuario(
-            nombreUsuario,
-            contrasena,
-            false);
+        string credenciales =
+            nombreUsuario + ProtocolConstants.SEPARATOR + contrasena;
 
-        byte[] datos = Encoding.UTF8.GetBytes(usuario.Serialize());
+        byte[] datos = Encoding.UTF8.GetBytes(credenciales);
 
         EnviarSolicitud(
             ProtocolConstants.CMD_REGISTRO_USUARIO,
             datos);
     }
 
-    public Usuario Login(string nombreUsuario, string contrasena)
+    // Payload: usuario|contraseña. Devuelve el nombre de usuario que confirma
+    // el servidor: la contraseña nunca vuelve en la respuesta.
+    public string Login(string nombreUsuario, string contrasena)
     {
-        string credenciales = $"{nombreUsuario}|{contrasena}";
+        string credenciales =
+            nombreUsuario + ProtocolConstants.SEPARATOR + contrasena;
+
         byte[] datos = Encoding.UTF8.GetBytes(credenciales);
 
         Frame respuesta = EnviarSolicitud(
             ProtocolConstants.CMD_LOGIN,
             datos);
 
-        string usuarioSerializado =
-            Encoding.UTF8.GetString(respuesta.Data);
-
-        return Usuario.Deserialize(usuarioSerializado);
+        return Encoding.UTF8.GetString(respuesta.Data);
     }
-    
+
+    // Sin payload. Cierra la sesión de esta conexión en el servidor.
+    public void Logout()
+    {
+        EnviarSolicitud(
+            ProtocolConstants.CMD_LOGOUT,
+            Array.Empty<byte>());
+    }
+
     public List<ModeloVehiculo> ListarVehiculos()
     {
         Frame respuesta = EnviarSolicitud(

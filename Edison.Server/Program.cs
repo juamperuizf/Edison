@@ -10,6 +10,7 @@ using System.Text;
 using System.Threading;
 using Edison.Network;
 using Edison.Network.Entities;
+using Edison.Server.Modulos;
 
 namespace Edison.Server;
 
@@ -19,6 +20,7 @@ class Server
     private const int PUERTO_POR_DEFECTO = 8000;
     private const int TIEMPO_RESERVA_SEGUNDOS_POR_DEFECTO = 10;
     private const int TIEMPO_ENTRE_CICLOS_MS = 1000;
+    private const int CANTIDAD_CAMPOS_MODIFICAR_VEHICULO = 6;
 
     // Banderas de control de los bucles del servidor (SR4): permiten un cierre controlado
     // en vez de bucles while (true) que solo terminan matando el proceso. volatile porque se
@@ -188,6 +190,10 @@ class Server
         Console.WriteLine($"Cliente conectado desde: {clientSocket.RemoteEndPoint}");
         bool conectado = true;
 
+        // Una sesión por conexión, confinada a este hilo (ver SesionCliente): muere con la conexión,
+        // así que cerrar el cliente con la X no deja ninguna sesión colgada en el servidor.
+        SesionCliente sesion = new SesionCliente();
+
         try
         {
             while (conectado)
@@ -195,7 +201,7 @@ class Server
                 try
                 {
                     Frame requestFrame = Frame.Receive(clientSocket);
-                    ProcesarComando(clientSocket, requestFrame);
+                    ProcesarComando(clientSocket, requestFrame, sesion);
                 }
                 catch (SocketException ex)
                 {
@@ -230,9 +236,19 @@ class Server
         }
     }
 
-    private static void ProcesarComando(Socket clientSocket, Frame requestFrame)
+    private static void ProcesarComando(Socket clientSocket, Frame requestFrame, SesionCliente sesion)
     {
         short cmd = requestFrame.Cmd;
+
+        // Solo login y registro se aceptan sin sesión (CR1). Se chequea acá, una sola vez, para que
+        // ningún handler pueda olvidarse de hacerlo y para que todos tomen el usuario de la sesión.
+        if (cmd != ProtocolConstants.CMD_LOGIN &&
+            cmd != ProtocolConstants.CMD_REGISTRO_USUARIO &&
+            !sesion.EstaAutenticada)
+        {
+            Respuestas.EnviarError(clientSocket, cmd, "Debe iniciar sesión.");
+            return;
+        }
 
         // Datos de negocio mal formados (campos faltantes, números o fechas inválidas) responden ER
         // y la conexión sigue abierta: la trama en sí es válida, solo el contenido no lo es.
@@ -244,15 +260,19 @@ class Server
             switch (cmd)
             {
                 case ProtocolConstants.CMD_LOGIN:
-                    ManejarLogin(clientSocket, cmd, requestFrame.Data);
+                    AutenticacionHandlers.ManejarLogin(clientSocket, cmd, requestFrame.Data, sesion);
                     break;
 
                 case ProtocolConstants.CMD_REGISTRO_USUARIO:
-                    ManejarRegistro(clientSocket, cmd, requestFrame.Data);
+                    AutenticacionHandlers.ManejarRegistro(clientSocket, cmd, requestFrame.Data, sesion);
+                    break;
+
+                case ProtocolConstants.CMD_LOGOUT:
+                    AutenticacionHandlers.ManejarLogout(clientSocket, cmd, requestFrame.Data, sesion);
                     break;
 
                 case ProtocolConstants.CMD_ALTA_VEHICULO:
-                    ManejarAltaVehiculo(clientSocket, cmd, requestFrame.Data);
+                    ManejarAltaVehiculo(clientSocket, cmd, requestFrame.Data, sesion);
                     break;
 
                 case ProtocolConstants.CMD_LISTAR_VEHICULOS:
@@ -260,74 +280,39 @@ class Server
                     break;
 
                 case ProtocolConstants.CMD_RESERVAR:
-                    ManejarReservar(clientSocket, cmd, requestFrame.Data);
+                    ManejarReservar(clientSocket, cmd, requestFrame.Data, sesion);
                     break;
 
                 case ProtocolConstants.CMD_MODIFICAR_VEHICULO:
-                    ManejarModificarVehiculo(clientSocket, cmd, requestFrame.Data);
+                    ManejarModificarVehiculo(clientSocket, cmd, requestFrame.Data, sesion);
                     break;
 
                 case ProtocolConstants.CMD_ELIMINAR_VEHICULO:
-                    ManejarEliminarVehiculo(clientSocket, cmd, requestFrame.Data);
+                    ManejarEliminarVehiculo(clientSocket, cmd, requestFrame.Data, sesion);
                     break;
 
                 default:
-                    EnviarError(clientSocket, cmd, "Comando no soportado.");
+                    Respuestas.EnviarError(clientSocket, cmd, "Comando no soportado.");
                     break;
             }
         }
         catch (Exception ex) when (ex is FormatException or IndexOutOfRangeException or OverflowException or ArgumentException)
         {
             Console.WriteLine($"Datos inválidos en el pedido (cmd={cmd}): {ex.Message}");
-            EnviarError(clientSocket, cmd, "Datos inválidos en el pedido.");
-        }
-    }
-
-    // Payload: NombreUsuario|Contrasena
-    private static void ManejarLogin(Socket clientSocket, short cmd, byte[] data)
-    {
-        string[] partes = Encoding.UTF8.GetString(data).Split('|');
-        string nombreUsuario = partes[0];
-        string contrasena = partes.Length > 1 ? partes[1] : string.Empty;
-
-        Usuario? usuario = DbContext.Instance.ValidarLogin(nombreUsuario, contrasena);
-
-        if (usuario != null)
-        {
-            EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(usuario.Serialize()));
-        }
-        else
-        {
-            EnviarError(clientSocket, cmd, "Usuario o contraseña incorrectos.");
-        }
-    }
-
-    // Payload: NombreUsuario|Contrasena|EsAdministrador (formato de Usuario.Serialize())
-    private static void ManejarRegistro(Socket clientSocket, short cmd, byte[] data)
-    {
-        Usuario nuevoUsuario = Usuario.Deserialize(Encoding.UTF8.GetString(data));
-        bool registrado = DbContext.Instance.RegistrarUsuario(nuevoUsuario);
-
-        if (registrado)
-        {
-            EnviarOk(clientSocket, cmd, Array.Empty<byte>());
-        }
-        else
-        {
-            EnviarError(clientSocket, cmd, "El nombre de usuario ya existe.");
+            Respuestas.EnviarError(clientSocket, cmd, "Datos inválidos en el pedido.");
         }
     }
 
     // Payload: [4 bytes largo de metadata][metadata = ModeloVehiculo.Serialize(), con Id=0 y
     // UnidadesDisponibles=UnidadesReservadas=0 como placeholders][bytes de la imagen]
-    private static void ManejarAltaVehiculo(Socket clientSocket, short cmd, byte[] data)
+    private static void ManejarAltaVehiculo(Socket clientSocket, short cmd, byte[] data, SesionCliente sesion)
     {
         int largoMetadata = BitConverter.ToInt32(data, 0);
         string metadata = Encoding.UTF8.GetString(data, 4, largoMetadata);
         byte[] imagenBytes = data.Skip(4 + largoMetadata).ToArray();
 
         ModeloVehiculo modelo = ModeloVehiculo.Deserialize(metadata);
-        modelo = DbContext.Instance.AgregarModeloVehiculo(modelo);
+        modelo = DbContext.Instance.AgregarModeloVehiculo(modelo, sesion.NombreUsuario!);
 
         if (imagenBytes.Length > 0 && !string.IsNullOrWhiteSpace(modelo.NombreImagen))
         {
@@ -336,39 +321,46 @@ class Server
             File.WriteAllBytes(Path.Combine(carpetaImagenes, modelo.NombreImagen), imagenBytes);
         }
 
-        EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(modelo.Serialize()));
+        Respuestas.EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(modelo.Serialize()));
     }
 
     // Sin payload. Respuesta: modelos serializados, uno por línea
     private static void ManejarListarVehiculos(Socket clientSocket, short cmd)
     {
         string listado = DbContext.Instance.ObtenerListadoVehiculos();
-        EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(listado));
+        Respuestas.EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(listado));
     }
 
-    // Payload: NombreUsuario|IdModeloVehiculo
-    private static void ManejarReservar(Socket clientSocket, short cmd, byte[] data)
+    // Payload: IdModeloVehiculo. El usuario es el de la sesión, nunca viaja en el payload.
+    private static void ManejarReservar(Socket clientSocket, short cmd, byte[] data, SesionCliente sesion)
     {
-        string[] partes = Encoding.UTF8.GetString(data).Split('|');
-        string nombreUsuario = partes[0];
-        int idModelo = int.Parse(partes[1]);
+        int idModelo = int.Parse(Encoding.UTF8.GetString(data), CultureInfo.InvariantCulture);
 
-        Reserva? reserva = DbContext.Instance.Reservar(nombreUsuario, idModelo, out string mensajeError);
+        Reserva? reserva = DbContext.Instance.Reservar(sesion.NombreUsuario!, idModelo, out string mensajeError);
 
         if (reserva != null)
         {
-            EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(reserva.Serialize()));
+            Respuestas.EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(reserva.Serialize()));
         }
         else
         {
-            EnviarError(clientSocket, cmd, mensajeError);
+            Respuestas.EnviarError(clientSocket, cmd, mensajeError);
         }
     }
 
-    // Payload: IdModelo|Descripcion|Precio|FechaEntregaPrometida|NuevoStock|NombreImagenNueva|UsuarioSolicitante
-    private static void ManejarModificarVehiculo(Socket clientSocket, short cmd, byte[] data)
+    // Payload: IdModelo|Descripcion|Precio|FechaEntregaPrometida|NuevoStock|NombreImagenNueva.
+    // El usuario solicitante es el de la sesión, nunca viaja en el payload.
+    private static void ManejarModificarVehiculo(Socket clientSocket, short cmd, byte[] data, SesionCliente sesion)
     {
         string[] partes = Encoding.UTF8.GetString(data).Split('|');
+
+        // Sin este chequeo, un cliente con el formato viejo (usuario al final) se aceptaría en
+        // silencio ignorando el campo de más; así responde ER por el catch de ProcesarComando.
+        if (partes.Length != CANTIDAD_CAMPOS_MODIFICAR_VEHICULO)
+        {
+            throw new FormatException(
+                $"Se esperaban {CANTIDAD_CAMPOS_MODIFICAR_VEHICULO} campos y llegaron {partes.Length}.");
+        }
 
         int idModelo = int.Parse(partes[0], CultureInfo.InvariantCulture);
         string descripcion = partes[1];
@@ -376,7 +368,7 @@ class Server
         DateTime fechaEntrega = DateTime.Parse(partes[3], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
         int nuevoStock = int.Parse(partes[4], CultureInfo.InvariantCulture);
         string nombreImagenNueva = partes[5];
-        string usuarioSolicitante = partes[6];
+        string usuarioSolicitante = sesion.NombreUsuario!;
 
         bool exito = DbContext.Instance.ModificarModeloVehiculo(
             idModelo, descripcion, precio, fechaEntrega, nuevoStock, nombreImagenNueva, usuarioSolicitante,
@@ -384,27 +376,26 @@ class Server
 
         if (exito)
         {
-            EnviarOk(clientSocket, cmd, Array.Empty<byte>());
+            Respuestas.EnviarOk(clientSocket, cmd, Array.Empty<byte>());
         }
         else
         {
-            EnviarError(clientSocket, cmd, mensajeError);
+            Respuestas.EnviarError(clientSocket, cmd, mensajeError);
         }
     }
 
-    // Payload: IdModelo|UsuarioSolicitante
-    private static void ManejarEliminarVehiculo(Socket clientSocket, short cmd, byte[] data)
+    // Payload: IdModelo. El usuario solicitante es el de la sesión, nunca viaja en el payload.
+    private static void ManejarEliminarVehiculo(Socket clientSocket, short cmd, byte[] data, SesionCliente sesion)
     {
-        string[] partes = Encoding.UTF8.GetString(data).Split('|');
-        int idModelo = int.Parse(partes[0], CultureInfo.InvariantCulture);
-        string usuarioSolicitante = partes[1];
+        int idModelo = int.Parse(Encoding.UTF8.GetString(data), CultureInfo.InvariantCulture);
+        string usuarioSolicitante = sesion.NombreUsuario!;
 
         bool exito = DbContext.Instance.EliminarModeloVehiculo(
             idModelo, usuarioSolicitante, out string mensajeError, out string? nombreImagenBorrar);
 
         if (!exito)
         {
-            EnviarError(clientSocket, cmd, mensajeError);
+            Respuestas.EnviarError(clientSocket, cmd, mensajeError);
             return;
         }
 
@@ -424,30 +415,6 @@ class Server
             }
         }
 
-        EnviarOk(clientSocket, cmd, Array.Empty<byte>());
-    }
-
-    // DATOS de la respuesta: "OK" si no hay payload, o "OK|<payload>" si lo hay
-    private static void EnviarOk(Socket clientSocket, short cmd, byte[] datos)
-    {
-        byte[] prefijo = Encoding.UTF8.GetBytes(
-            datos.Length == 0
-                ? ProtocolConstants.STATUS_OK
-                : ProtocolConstants.STATUS_OK + ProtocolConstants.SEPARATOR);
-
-        byte[] cuerpo = new byte[prefijo.Length + datos.Length];
-        prefijo.CopyTo(cuerpo, 0);
-        datos.CopyTo(cuerpo, prefijo.Length);
-
-        new Frame(ProtocolConstants.RES, cmd, cuerpo).Send(clientSocket);
-    }
-
-    // DATOS de la respuesta: "ER|<mensaje>"
-    private static void EnviarError(Socket clientSocket, short cmd, string mensaje)
-    {
-        byte[] cuerpo = Encoding.UTF8.GetBytes(
-            ProtocolConstants.STATUS_ERROR + ProtocolConstants.SEPARATOR + mensaje);
-
-        new Frame(ProtocolConstants.RES, cmd, cuerpo).Send(clientSocket);
+        Respuestas.EnviarOk(clientSocket, cmd, Array.Empty<byte>());
     }
 }
