@@ -21,6 +21,16 @@ namespace Edison.Network
         // Empaqueta y envía la trama completa por la red en un solo envío
         public void Send(Socket socket)
         {
+            if (Header != ProtocolConstants.REQ && Header != ProtocolConstants.RES)
+            {
+                throw new ProtocolException($"Header de trama inválido: '{Header}'.");
+            }
+
+            if (Cmd < 0 || Cmd > ProtocolConstants.MAX_CMD)
+            {
+                throw new ProtocolException($"CMD de trama fuera de rango: {Cmd}.");
+            }
+
             if (Data.Length > ProtocolConstants.MAX_DATA_LENGTH)
             {
                 throw new ProtocolException(
@@ -68,7 +78,7 @@ namespace Edison.Network
             byte[] cmdBytes = dataHelper.Receive(ProtocolConstants.CMD_SIZE);
             string cmdTexto = Encoding.UTF8.GetString(cmdBytes);
 
-            if (!EsSoloDigitos(cmdTexto))
+            if (!EsSoloDigitos(cmdTexto, ProtocolConstants.CMD_SIZE))
             {
                 throw new ProtocolException($"CMD de trama inválido: '{cmdTexto}'.");
             }
@@ -76,7 +86,7 @@ namespace Edison.Network
             byte[] lengthBytes = dataHelper.Receive(ProtocolConstants.LENGTH_SIZE);
             string largoTexto = Encoding.UTF8.GetString(lengthBytes);
 
-            if (!EsSoloDigitos(largoTexto))
+            if (!EsSoloDigitos(largoTexto, ProtocolConstants.LENGTH_SIZE))
             {
                 throw new ProtocolException($"LARGO de trama inválido: '{largoTexto}'.");
             }
@@ -98,9 +108,14 @@ namespace Edison.Network
             return new Frame(header, cmd, dataBytes);
         }
 
-        private static bool EsSoloDigitos(string valor)
+        // Compara contra el rango ASCII '0'-'9' en vez de char.IsDigit: char.IsDigit acepta
+        // dígitos Unicode (por ejemplo, dígitos arábigo-índicos) que short.Parse/int.Parse
+        // no reconocen, y exige además que el texto tenga exactamente la longitud esperada,
+        // porque un carácter multibyte mal formado puede decodificar a menos caracteres de los
+        // bytes leídos.
+        private static bool EsSoloDigitos(string valor, int longitudEsperada)
         {
-            return valor.Length > 0 && valor.All(char.IsDigit);
+            return valor.Length == longitudEsperada && valor.All(c => c >= '0' && c <= '9');
         }
     }
 }

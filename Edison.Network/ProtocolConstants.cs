@@ -18,6 +18,10 @@ namespace Edison.Network
         // representable es 10^LENGTH_SIZE - 1 (99.999.999 para LENGTH_SIZE = 8).
         public static readonly int MAX_DATA_LENGTH = (int)Math.Pow(10, LENGTH_SIZE) - 1;
 
+        // Tope de CMD derivado del ancho de CMD_SIZE: con CMD_SIZE dígitos el máximo
+        // representable es 10^CMD_SIZE - 1 (99 para CMD_SIZE = 2).
+        public static readonly short MAX_CMD = (short)(Math.Pow(10, CMD_SIZE) - 1);
+
         // Estado de la respuesta, primer campo de DATOS en toda trama RES
         public const string STATUS_OK = "OK";
         public const string STATUS_ERROR = "ER";
