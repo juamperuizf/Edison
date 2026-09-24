@@ -6,6 +6,8 @@ namespace Edison.Client;
 
 public class ClientUI
 {
+    private const string FORMATO_FECHA_HORA = "dd/MM/yyyy HH:mm:ss";
+
     private readonly ClientService _servicio;
     // Nombre del usuario con sesión abierta en el servidor; null si no hay sesión
     private string? _usuarioActual;
@@ -74,9 +76,18 @@ public class ClientUI
     {
         Console.WriteLine();
         Console.WriteLine($"--- Sesión de {usuario} ---");
-        Console.WriteLine("1 - Listar vehículos");
-        Console.WriteLine("2 - Dar de alta un vehículo");
-        Console.WriteLine("3 - Cerrar sesión");
+        // Numeración fija, acordada entre los dos integrantes: las opciones que
+        // todavía no existen ya tienen su número reservado para no renumerar después.
+        Console.WriteLine("1 - Buscar vehículos");
+        Console.WriteLine("2 - Consultar vehículo");
+        Console.WriteLine("3 - Dar de alta un vehículo");
+        Console.WriteLine("4 - Modificar vehículo");
+        Console.WriteLine("5 - Eliminar vehículo");
+        Console.WriteLine("6 - Reservar vehículo");
+        Console.WriteLine("7 - Cancelar reserva");
+        Console.WriteLine("8 - Mis reservas");
+        Console.WriteLine("9 - Historial");
+        Console.WriteLine("10 - Cerrar sesión");
         Console.WriteLine("0 - Salir");
         Console.Write("Opción: ");
 
@@ -85,15 +96,32 @@ public class ClientUI
         switch (opcion)
         {
             case "1":
+                // Hasta que exista la búsqueda con filtros (CR7) se lista todo
                 ListarVehiculos();
                 break;
 
-            case "2":
+            case "3":
                 AltaVehiculo(usuario);
                 break;
 
-            case "3":
+            case "6":
+                ReservarVehiculo();
+                break;
+
+            case "8":
+                MisReservas();
+                break;
+
+            case "10":
                 CerrarSesion();
+                break;
+
+            case "2":
+            case "4":
+            case "5":
+            case "7":
+            case "9":
+                Console.WriteLine("Opción aún no disponible.");
                 break;
 
             case "0":
@@ -171,6 +199,47 @@ public class ClientUI
         foreach (ModeloVehiculo vehiculo in vehiculos)
         {
             Console.WriteLine(vehiculo);
+        }
+    }
+
+    private void ReservarVehiculo()
+    {
+        Console.WriteLine();
+        Console.WriteLine("--- Reservar vehículo ---");
+
+        int idModelo = LeerId("ID del modelo a reservar: ");
+
+        // Si el servidor responde ER, el InvalidOperationException lo muestra Ejecutar
+        Reserva reserva = _servicio.Reservar(idModelo);
+
+        Console.WriteLine(
+            $"Reserva #{reserva.Id} del modelo {reserva.NombreModelo} creada: {reserva.Estado}. " +
+            "Se procesa en unos segundos; consultá el estado en 'Mis reservas'.");
+    }
+
+    private void MisReservas()
+    {
+        List<Reserva> reservas = _servicio.MisReservas();
+
+        Console.WriteLine();
+        Console.WriteLine("--- Mis reservas ---");
+
+        if (reservas.Count == 0)
+        {
+            Console.WriteLine("No tenés reservas.");
+            return;
+        }
+
+        foreach (Reserva reserva in reservas)
+        {
+            string solicitada = reserva.FechaSolicitud.ToString(
+                FORMATO_FECHA_HORA, CultureInfo.InvariantCulture);
+            string actualizada = reserva.UltimaActualizacion.ToString(
+                FORMATO_FECHA_HORA, CultureInfo.InvariantCulture);
+
+            Console.WriteLine(
+                $"#{reserva.Id} - {reserva.NombreModelo} - solicitada {solicitada} - " +
+                $"{reserva.Estado} - última actualización {actualizada}");
         }
     }
 
@@ -370,6 +439,35 @@ public class ClientUI
                 Console.WriteLine("El stock ingresado es demasiado grande.");
             }
         }
+    }
+
+    // Bucle con bandera en vez de while (true): termina cuando se ingresa un
+    // entero mayor que cero. El texto se lee con LeerCampo (no vacío, sin '|').
+    private static int LeerId(string mensaje)
+    {
+        int id = 0;
+        bool idValido = false;
+
+        while (!idValido)
+        {
+            string texto = LeerCampo(mensaje);
+
+            if (int.TryParse(
+                    texto,
+                    NumberStyles.Integer,
+                    CultureInfo.InvariantCulture,
+                    out id) &&
+                id > 0)
+            {
+                idValido = true;
+            }
+            else
+            {
+                Console.WriteLine("Ingresá un número entero mayor que cero.");
+            }
+        }
+
+        return id;
     }
 
     private static string LeerCampo(string mensaje)
