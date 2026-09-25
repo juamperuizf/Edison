@@ -16,9 +16,8 @@ namespace Edison.Server;
 
 class Server
 {
-    private const string IP_POR_DEFECTO = "127.0.0.1";
-    private const int PUERTO_POR_DEFECTO = 8000;
-    private const int TIEMPO_RESERVA_SEGUNDOS_POR_DEFECTO = 10;
+    private const int PUERTO_MINIMO = 1;
+    private const int TIEMPO_RESERVA_SEGUNDOS_MINIMO = 1;
     private const int TIEMPO_ENTRE_CICLOS_MS = 1000;
     private const int CANTIDAD_CAMPOS_MODIFICAR_VEHICULO = 6;
 
@@ -35,26 +34,46 @@ class Server
 
     static void Main(string[] args)
     {
-        string ip = ConfigurationManager.AppSettings["IP"] ?? IP_POR_DEFECTO;
+        IPEndPoint localEndPoint;
+        int tiempoReservaSegundos;
 
-        int puerto = int.TryParse(ConfigurationManager.AppSettings["Puerto"], out int puertoConfig)
-            ? puertoConfig
-            : PUERTO_POR_DEFECTO;
+        // Configuración con SettingsManager (S14), sin valores por defecto silenciosos: si falta una
+        // clave o un valor es inválido, el servidor avisa qué corregir y no llega a levantar el socket.
+        try
+        {
+            IPAddress ip = LeerIpConfig(ConfigKeys.ServerIp);
+            int puerto = LeerEnteroConfig(ConfigKeys.ServerPort, PUERTO_MINIMO, IPEndPoint.MaxPort);
+            tiempoReservaSegundos =
+                LeerEnteroConfig(ConfigKeys.TiempoReservaSegundos, TIEMPO_RESERVA_SEGUNDOS_MINIMO, int.MaxValue);
 
-        int tiempoReservaSegundos =
-            int.TryParse(ConfigurationManager.AppSettings["TiempoReservaSegundos"], out int tiempoConfig) &&
-            tiempoConfig > 0
-                ? tiempoConfig
-                : TIEMPO_RESERVA_SEGUNDOS_POR_DEFECTO;
+            localEndPoint = new IPEndPoint(ip, puerto);
+        }
+        catch (ConfigurationErrorsException ex)
+        {
+            Console.WriteLine($"Error de configuración, el servidor no se inicia: {ex.Message}");
+            return;
+        }
 
-        IPEndPoint localEndPoint = new IPEndPoint(IPAddress.Parse(ip), puerto);
         Socket serverSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
 
-        serverSocket.Bind(localEndPoint);
-        Console.WriteLine($"Servidor asociado a: {localEndPoint.Address}:{localEndPoint.Port}");
+        // Un puerto ocupado o una IP que no es de esta máquina son errores de configuración: se avisa
+        // qué revisar y se termina sin arrancar los hilos, en vez de caer con una excepción sin atrapar.
+        try
+        {
+            serverSocket.Bind(localEndPoint);
+            Console.WriteLine($"Servidor asociado a: {localEndPoint.Address}:{localEndPoint.Port}");
 
-        serverSocket.Listen(10);
-        Console.WriteLine($"Escuchando en puerto: {localEndPoint.Port}");
+            serverSocket.Listen(10);
+            Console.WriteLine($"Escuchando en puerto: {localEndPoint.Port}");
+        }
+        catch (SocketException ex)
+        {
+            Console.WriteLine(
+                $"No se pudo escuchar en {localEndPoint.Address}:{localEndPoint.Port}: {ex.Message.TrimEnd('.')}. " +
+                $"Revisá {ConfigKeys.ServerIp} y {ConfigKeys.ServerPort} en el .config.");
+            serverSocket.Close();
+            return;
+        }
 
         // Hilo de fondo que resuelve reservas Pendientes (CR5). Se despierta cada segundo para
         // detectar con precisión de 1 s las reservas que ya cumplieron 'tiempoReservaSegundos'
@@ -113,6 +132,35 @@ class Server
         }
 
         Console.WriteLine("Servidor detenido.");
+    }
+
+    // TryParse en vez de Parse: así el mensaje dice qué clave está mal y con qué valor, en lugar
+    // del FormatException/OverflowException genérico que no nombra la clave.
+    private static IPAddress LeerIpConfig(string clave)
+    {
+        string valor = SettingsManager.Read(clave);
+
+        if (!IPAddress.TryParse(valor, out IPAddress? ip) || ip.AddressFamily != AddressFamily.InterNetwork)
+        {
+            throw new ConfigurationErrorsException(
+                $"'{clave}' debe ser una dirección IPv4 válida (valor actual: '{valor}').");
+        }
+
+        return ip;
+    }
+
+    private static int LeerEnteroConfig(string clave, int minimo, int maximo)
+    {
+        string valor = SettingsManager.Read(clave);
+
+        if (!int.TryParse(valor, NumberStyles.Integer, CultureInfo.InvariantCulture, out int numero) ||
+            numero < minimo || numero > maximo)
+        {
+            throw new ConfigurationErrorsException(
+                $"'{clave}' debe ser un número entero entre {minimo} y {maximo} (valor actual: '{valor}').");
+        }
+
+        return numero;
     }
 
     // Espera un comando por consola para apagar el servidor de forma controlada (SR4):
@@ -280,7 +328,11 @@ class Server
                     break;
 
                 case ProtocolConstants.CMD_RESERVAR:
-                    ManejarReservar(clientSocket, cmd, requestFrame.Data, sesion);
+                    ReservasHandlers.ManejarReservar(clientSocket, cmd, requestFrame.Data, sesion);
+                    break;
+
+                case ProtocolConstants.CMD_MIS_RESERVAS:
+                    ReservasHandlers.ManejarMisReservas(clientSocket, cmd, sesion);
                     break;
 
                 case ProtocolConstants.CMD_MODIFICAR_VEHICULO:
@@ -329,23 +381,6 @@ class Server
     {
         string listado = DbContext.Instance.ObtenerListadoVehiculos();
         Respuestas.EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(listado));
-    }
-
-    // Payload: IdModeloVehiculo. El usuario es el de la sesión, nunca viaja en el payload.
-    private static void ManejarReservar(Socket clientSocket, short cmd, byte[] data, SesionCliente sesion)
-    {
-        int idModelo = int.Parse(Encoding.UTF8.GetString(data), CultureInfo.InvariantCulture);
-
-        Reserva? reserva = DbContext.Instance.Reservar(sesion.NombreUsuario!, idModelo, out string mensajeError);
-
-        if (reserva != null)
-        {
-            Respuestas.EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(reserva.Serialize()));
-        }
-        else
-        {
-            Respuestas.EnviarError(clientSocket, cmd, mensajeError);
-        }
     }
 
     // Payload: IdModelo|Descripcion|Precio|FechaEntregaPrometida|NuevoStock|NombreImagenNueva.

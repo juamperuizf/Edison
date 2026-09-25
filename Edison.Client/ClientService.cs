@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Sockets;
@@ -80,6 +81,52 @@ public class ClientService
         }
 
         return vehiculos;
+    }
+
+    // Payload: idModelo. Devuelve la reserva recién creada, en estado Pendiente:
+    // el servidor la confirma o la rechaza después, en segundo plano.
+    public Reserva Reservar(int idModelo)
+    {
+        byte[] datos = Encoding.UTF8.GetBytes(
+            idModelo.ToString(CultureInfo.InvariantCulture));
+
+        Frame respuesta = EnviarSolicitud(
+            ProtocolConstants.CMD_RESERVAR,
+            datos);
+
+        string reservaSerializada =
+            Encoding.UTF8.GetString(respuesta.Data);
+
+        return Reserva.Deserialize(reservaSerializada);
+    }
+
+    // Sin payload. Respuesta: una reserva serializada por línea, o vacío si no hay.
+    public List<Reserva> MisReservas()
+    {
+        Frame respuesta = EnviarSolicitud(
+            ProtocolConstants.CMD_MIS_RESERVAS,
+            Array.Empty<byte>());
+
+        string listado = Encoding.UTF8.GetString(respuesta.Data);
+
+        List<Reserva> reservas = new List<Reserva>();
+
+        if (string.IsNullOrEmpty(listado))
+        {
+            return reservas;
+        }
+
+        string[] lineas = listado.Split(ProtocolConstants.LINE_SEPARATOR);
+
+        foreach (string linea in lineas)
+        {
+            if (!string.IsNullOrEmpty(linea))
+            {
+                reservas.Add(Reserva.Deserialize(linea));
+            }
+        }
+
+        return reservas;
     }
 
     public ModeloVehiculo AltaVehiculo(

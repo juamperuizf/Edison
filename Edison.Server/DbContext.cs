@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Edison.Network;
 using Edison.Network.Entities;
 
 namespace Edison.Server
@@ -112,13 +113,30 @@ namespace Edison.Server
             }
         }
 
+        // Reservas del usuario (CR9), de la más vieja a la más nueva, una Reserva.Serialize() por
+        // línea. Se serializa dentro del lock por el mismo motivo que ObtenerListadoVehiculos: el
+        // hilo de fondo cambia Estado y UltimaActualizacion de estas mismas reservas al procesarlas.
+        public string ObtenerReservasDeUsuario(string nombreUsuario)
+        {
+            lock (_padlock)
+            {
+                return string.Join(ProtocolConstants.LINE_SEPARATOR, _reservas
+                    .Where(r => r.NombreUsuario == nombreUsuario)
+                    .OrderBy(r => r.FechaSolicitud)
+                    .Select(r => r.Serialize()));
+            }
+        }
+
         // Crea la reserva en estado Pendiente sin tocar UnidadesDisponibles/UnidadesReservadas (CR5):
         // el stock se descuenta recién al confirmarse, no al pedir. Devuelve null (con el motivo en
         // mensajeError) si el modelo no existe o no tiene unidades disponibles en este momento; esto
         // es solo un filtro de admisión, no reserva el cupo, así que dos pedidos concurrentes pueden
         // quedar Pendientes por la misma última unidad y se resuelven al procesarse (ver
         // ProcesarReservasPendientes).
-        public Reserva? Reservar(string nombreUsuario, int idModeloVehiculo, out string mensajeError)
+        // Devuelve la reserva ya serializada (Reserva.Serialize()) y no el objeto: el que queda en
+        // _reservas lo modifica el hilo de fondo al confirmarla o rechazarla, así que serializarlo
+        // afuera del lock podría leer Estado y UltimaActualizacion a medio cambiar.
+        public string? Reservar(string nombreUsuario, int idModeloVehiculo, out string mensajeError)
         {
             lock (_padlock)
             {
@@ -148,7 +166,7 @@ namespace Edison.Server
                 RegistrarActividad(nombreUsuario, TipoActividad.ReservaHecha,
                     $"Reserva del modelo {modelo.NombreModelo}");
 
-                return reserva;
+                return reserva.Serialize();
             }
         }
 
