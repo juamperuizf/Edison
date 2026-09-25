@@ -219,6 +219,65 @@ namespace Edison.Server
             }
         }
 
+        // Cancela una reserva del usuario (CR6). Se puede cancelar si está Pendiente o Confirmada:
+        // - Pendiente → Cancelada: el stock no se toca porque todavía no se había descontado.
+        // - Confirmada → Cancelada: la unidad vuelve al modelo y queda disponible para otra reserva
+        //   (si el modelo ya no existiera, se cancela igual sin tocar stock).
+        // Un id inexistente y una reserva de otro usuario dan el mismo mensaje, para no revelar que
+        // existen reservas ajenas. Devuelve la reserva serializada dentro del lock, igual que Reservar.
+        //
+        // No hay condición de carrera con el hilo de fondo: este método y ProcesarReservasPendientes
+        // toman el mismo _padlock. O se cancela primero una Pendiente (y el timer ya no la procesa,
+        // porque solo mira Pendientes), o el timer la confirma primero y la cancelación la encuentra
+        // Confirmada y devuelve la unidad. Nunca se ve un estado intermedio.
+        public string? CancelarReserva(string nombreUsuario, int idReserva, out string mensajeError)
+        {
+            lock (_padlock)
+            {
+                mensajeError = string.Empty;
+
+                Reserva? reserva = _reservas.FirstOrDefault(r =>
+                    r.Id == idReserva && r.NombreUsuario == nombreUsuario);
+
+                if (reserva == null)
+                {
+                    mensajeError = "No existe una reserva con ese id para tu usuario.";
+                    return null;
+                }
+
+                if (reserva.Estado == EstadoReserva.Rechazada)
+                {
+                    mensajeError = "No se puede cancelar una reserva rechazada.";
+                    return null;
+                }
+
+                if (reserva.Estado == EstadoReserva.Cancelada)
+                {
+                    mensajeError = "La reserva ya estaba cancelada.";
+                    return null;
+                }
+
+                if (reserva.Estado == EstadoReserva.Confirmada)
+                {
+                    ModeloVehiculo? modelo = _modelosVehiculo.FirstOrDefault(m => m.Id == reserva.IdModeloVehiculo);
+
+                    if (modelo != null)
+                    {
+                        modelo.UnidadesDisponibles++;
+                        modelo.UnidadesReservadas--;
+                    }
+                }
+
+                reserva.Estado = EstadoReserva.Cancelada;
+                reserva.UltimaActualizacion = DateTime.Now;
+
+                RegistrarActividad(nombreUsuario, TipoActividad.ReservaCancelada,
+                    $"Reserva #{reserva.Id} del modelo {reserva.NombreModelo} cancelada");
+
+                return reserva.Serialize();
+            }
+        }
+
         // Reservas Pendientes o Confirmadas del modelo: las que impiden reducir stock o dar de baja (CR3/CR4)
         public bool TieneReservasActivas(int idModeloVehiculo)
         {
