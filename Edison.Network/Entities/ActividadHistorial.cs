@@ -13,6 +13,7 @@ namespace Edison.Network.Entities
         ReservaHecha,
         ReservaConfirmada,
         ReservaRechazada,
+        ReservaCancelada,
         CompraRealizada
     }
 
