@@ -5,6 +5,7 @@ namespace Edison.Network.Entities
     {
         Pendiente,
         Confirmada,
-        Rechazada
+        Rechazada,
+        Cancelada // la canceló su dueño (CR6), estando Pendiente o Confirmada
     }
 }

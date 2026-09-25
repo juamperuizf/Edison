@@ -4,7 +4,7 @@ using System.Text;
 
 namespace Edison.Server.Modulos;
 
-// Módulo de reservas (CR5, CR9). El usuario siempre sale de la sesión de la conexión, nunca del
+// Módulo de reservas (CR5, CR6, CR9). El usuario siempre sale de la sesión de la conexión, nunca del
 // payload: Program.cs ya garantiza que hay sesión antes de llegar acá.
 internal static class ReservasHandlers
 {
@@ -17,6 +17,25 @@ internal static class ReservasHandlers
         // Llega ya serializada desde DbContext, dentro del lock (ver DbContext.Reservar)
         string? reservaSerializada =
             DbContext.Instance.Reservar(sesion.NombreUsuario!, idModelo, out string mensajeError);
+
+        if (reservaSerializada != null)
+        {
+            Respuestas.EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(reservaSerializada));
+        }
+        else
+        {
+            Respuestas.EnviarError(clientSocket, cmd, mensajeError);
+        }
+    }
+
+    // Payload: IdReserva. Respuesta: OK|<Reserva.Serialize()> ya en estado Cancelada, o ER|<motivo>.
+    // Solo se pueden cancelar reservas propias: el usuario sale de la sesión.
+    public static void ManejarCancelarReserva(Socket clientSocket, short cmd, byte[] data, SesionCliente sesion)
+    {
+        int idReserva = int.Parse(Encoding.UTF8.GetString(data), CultureInfo.InvariantCulture);
+
+        string? reservaSerializada =
+            DbContext.Instance.CancelarReserva(sesion.NombreUsuario!, idReserva, out string mensajeError);
 
         if (reservaSerializada != null)
         {

@@ -108,6 +108,10 @@ public class ClientUI
                 ReservarVehiculo();
                 break;
 
+            case "7":
+                CancelarReserva();
+                break;
+
             case "8":
                 MisReservas();
                 break;
@@ -119,7 +123,6 @@ public class ClientUI
             case "2":
             case "4":
             case "5":
-            case "7":
             case "9":
                 Console.WriteLine("Opción aún no disponible.");
                 break;
@@ -232,15 +235,53 @@ public class ClientUI
 
         foreach (Reserva reserva in reservas)
         {
-            string solicitada = reserva.FechaSolicitud.ToString(
-                FORMATO_FECHA_HORA, CultureInfo.InvariantCulture);
-            string actualizada = reserva.UltimaActualizacion.ToString(
-                FORMATO_FECHA_HORA, CultureInfo.InvariantCulture);
-
-            Console.WriteLine(
-                $"#{reserva.Id} - {reserva.NombreModelo} - solicitada {solicitada} - " +
-                $"{reserva.Estado} - última actualización {actualizada}");
+            Console.WriteLine(FormatearReserva(reserva));
         }
+    }
+
+    private void CancelarReserva()
+    {
+        List<Reserva> reservas = _servicio.MisReservas();
+
+        // Solo se ofrecen las que el servidor permite cancelar
+        List<Reserva> cancelables = reservas
+            .Where(r => r.Estado == EstadoReserva.Pendiente ||
+                        r.Estado == EstadoReserva.Confirmada)
+            .ToList();
+
+        Console.WriteLine();
+        Console.WriteLine("--- Cancelar reserva ---");
+
+        if (cancelables.Count == 0)
+        {
+            Console.WriteLine("No tenés reservas para cancelar.");
+            return;
+        }
+
+        foreach (Reserva reserva in cancelables)
+        {
+            Console.WriteLine(FormatearReserva(reserva));
+        }
+
+        int idReserva = LeerId("ID de la reserva a cancelar: ");
+
+        // Si el servidor responde ER, el InvalidOperationException lo muestra Ejecutar
+        Reserva cancelada = _servicio.CancelarReserva(idReserva);
+
+        Console.WriteLine(
+            $"Reserva #{cancelada.Id} del modelo {cancelada.NombreModelo} cancelada.");
+    }
+
+    // Mismo formato de línea en "Mis reservas" y en "Cancelar reserva"
+    private static string FormatearReserva(Reserva reserva)
+    {
+        string solicitada = reserva.FechaSolicitud.ToString(
+            FORMATO_FECHA_HORA, CultureInfo.InvariantCulture);
+        string actualizada = reserva.UltimaActualizacion.ToString(
+            FORMATO_FECHA_HORA, CultureInfo.InvariantCulture);
+
+        return $"#{reserva.Id} - {reserva.NombreModelo} - solicitada {solicitada} - " +
+               $"{reserva.Estado} - última actualización {actualizada}";
     }
 
     private void AltaVehiculo(string usuario)

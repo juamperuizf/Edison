@@ -331,6 +331,10 @@ class Server
                     ReservasHandlers.ManejarReservar(clientSocket, cmd, requestFrame.Data, sesion);
                     break;
 
+                case ProtocolConstants.CMD_CANCELAR_RESERVA:
+                    ReservasHandlers.ManejarCancelarReserva(clientSocket, cmd, requestFrame.Data, sesion);
+                    break;
+
                 case ProtocolConstants.CMD_MIS_RESERVAS:
                     ReservasHandlers.ManejarMisReservas(clientSocket, cmd, sesion);
                     break;
