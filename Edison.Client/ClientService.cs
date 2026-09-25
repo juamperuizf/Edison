@@ -100,6 +100,22 @@ public class ClientService
         return Reserva.Deserialize(reservaSerializada);
     }
 
+    // Payload: idReserva. Devuelve la reserva ya en estado Cancelada.
+    public Reserva CancelarReserva(int idReserva)
+    {
+        byte[] datos = Encoding.UTF8.GetBytes(
+            idReserva.ToString(CultureInfo.InvariantCulture));
+
+        Frame respuesta = EnviarSolicitud(
+            ProtocolConstants.CMD_CANCELAR_RESERVA,
+            datos);
+
+        string reservaSerializada =
+            Encoding.UTF8.GetString(respuesta.Data);
+
+        return Reserva.Deserialize(reservaSerializada);
+    }
+
     // Sin payload. Respuesta: una reserva serializada por línea, o vacío si no hay.
     public List<Reserva> MisReservas()
     {
