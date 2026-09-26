@@ -7,6 +7,7 @@ namespace Edison.Client;
 public class ClientUI
 {
     private const string FORMATO_FECHA_HORA = "dd/MM/yyyy HH:mm:ss";
+    private const string COMANDO_VOLVER = "/volver";
 
     private readonly ClientService _servicio;
     // Nombre del usuario con sesión abierta en el servidor; null si no hay sesión
@@ -36,6 +37,10 @@ public class ClientUI
             catch (InvalidOperationException ex)
             {
                 Console.WriteLine($"No se pudo completar: {ex.Message}");
+            }
+            catch (OperationCanceledException)
+            {
+                Console.WriteLine("Volviendo al menú.");
             }
         }
     }
@@ -105,7 +110,7 @@ public class ClientUI
                 break;
 
             case "5":
-                EliminarVehiculo();
+                EliminarVehiculo(usuario);
                 break;
             
             case "6":
@@ -208,50 +213,112 @@ public class ClientUI
         }
     }
     
-    private void EliminarVehiculo()
+    private void EliminarVehiculo(string usuario)
     {
         Console.WriteLine();
         Console.WriteLine("--- Eliminar vehículo ---");
 
-        List<ModeloVehiculo> vehiculos = _servicio.ListarVehiculos();
+        List<ModeloVehiculo> todos = _servicio.ListarVehiculos();
+        List<ModeloVehiculo> propios = new List<ModeloVehiculo>();
 
-        if (vehiculos.Count == 0)
+        foreach (ModeloVehiculo vehiculo in todos)
         {
-            Console.WriteLine("No hay vehículos registrados.");
+            if (vehiculo.CreadoPorUsuario == usuario)
+            {
+                propios.Add(vehiculo);
+            }
+        }
+
+        if (propios.Count == 0)
+        {
+            Console.WriteLine("No tenés vehículos creados.");
             return;
         }
 
-        foreach (ModeloVehiculo vehiculo in vehiculos)
+        foreach (ModeloVehiculo vehiculo in propios)
         {
-            Console.WriteLine(
-                $"{vehiculo} - Creador: {vehiculo.CreadoPorUsuario}");
+            Console.WriteLine(vehiculo);
         }
 
-        int idModelo = LeerId("ID del vehículo a eliminar: ");
+        ModeloVehiculo elegido = ElegirVehiculo(
+            propios, "ID del vehículo a eliminar (/volver para regresar): ");
 
-        Console.Write($"¿Confirmás la baja del vehículo {idModelo}? (s/n): ");
-        string? respuesta = Console.ReadLine();
+        string respuesta = LeerEntrada(
+            $"¿Confirmás la baja de {elegido.NombreModelo}? (s/n): ");
 
-        if (respuesta == null ||
-            !respuesta.Trim().Equals("s", StringComparison.OrdinalIgnoreCase))
+        if (!respuesta.Trim().Equals("s", StringComparison.OrdinalIgnoreCase))
         {
             Console.WriteLine("Baja cancelada.");
             return;
         }
 
-        _servicio.EliminarVehiculo(idModelo);
+        _servicio.EliminarVehiculo(elegido.Id);
         Console.WriteLine("Vehículo eliminado correctamente.");
     }
 
+    private static ModeloVehiculo ElegirVehiculo(
+        List<ModeloVehiculo> vehiculos, string mensaje)
+    {
+        while (true)
+        {
+            int id = LeerId(mensaje);
+
+            foreach (ModeloVehiculo vehiculo in vehiculos)
+            {
+                if (vehiculo.Id == id)
+                {
+                    return vehiculo;
+                }
+            }
+
+            Console.WriteLine("Elegí un ID que aparezca en el listado.");
+        }
+    }
+    
     private void ReservarVehiculo()
     {
         Console.WriteLine();
         Console.WriteLine("--- Reservar vehículo ---");
+        
+        List<ModeloVehiculo> todos = _servicio.ListarVehiculos();
+        List<ModeloVehiculo> disponibles = new List<ModeloVehiculo>();
 
-        int idModelo = LeerId("ID del modelo a reservar: ");
+        foreach (ModeloVehiculo vehiculo in todos)
+        {
+            if (vehiculo.UnidadesDisponibles > 0)
+            {
+                disponibles.Add(vehiculo);
+            }
+        }
+        
+        if (disponibles.Count == 0)
+        {
+            Console.WriteLine("No hay vehículos con unidades disponibles.");
+            return;
+        }
+        
+        foreach (ModeloVehiculo vehiculo in disponibles)
+        {
+            Console.WriteLine(
+                $"[{vehiculo.Id}] {vehiculo.NombreModelo} - " +
+                $"Precio: ${vehiculo.Precio:0.00} - " +
+                $"Quedan: {vehiculo.UnidadesDisponibles}");
+        }
+
+        ModeloVehiculo elegido = ElegirVehiculo(
+            disponibles, "ID del modelo a reservar (/volver para regresar): ");
+        
+        string respuesta = LeerEntrada(
+            $"¿Solicitar una reserva de {elegido.NombreModelo}? (s/n): ");
+
+        if (!respuesta.Trim().Equals("s", StringComparison.OrdinalIgnoreCase))
+        {
+            Console.WriteLine("Reserva cancelada antes de enviarla.");
+            return;
+        }
 
         // Si el servidor responde ER, el InvalidOperationException lo muestra Ejecutar
-        Reserva reserva = _servicio.Reservar(idModelo);
+        Reserva reserva = _servicio.Reservar(elegido.Id);
 
         Console.WriteLine(
             $"Reserva #{reserva.Id} del modelo {reserva.NombreModelo} creada: {reserva.Estado}. " +
@@ -301,7 +368,7 @@ public class ClientUI
             Console.WriteLine(FormatearReserva(reserva));
         }
 
-        int idReserva = LeerId("ID de la reserva a cancelar: ");
+        int idReserva = LeerId("ID de la reserva a cancelar (/volver para regresar): ");
 
         // Si el servidor responde ER, el InvalidOperationException lo muestra Ejecutar
         Reserva cancelada = _servicio.CancelarReserva(idReserva);
@@ -326,6 +393,7 @@ public class ClientUI
     {
         Console.WriteLine();
         Console.WriteLine("--- Alta de vehículo ---");
+        Console.WriteLine("(/volver para regresar)");
 
         string nombre = LeerCampo("Nombre del modelo: ");
         string descripcion = LeerCampo("Descripción: ");
@@ -336,16 +404,8 @@ public class ClientUI
         string nombreImagen = string.Empty;
         byte[] imagen = Array.Empty<byte>();
 
-        Console.Write(
-            "Ruta de imagen JPG o PNG (Enter para continuar sin imagen): ");
-
-        string? entrada = Console.ReadLine();
-
-        if (entrada == null)
-        {
-            throw new OperationCanceledException(
-                "Se terminó la entrada de consola.");
-        }
+        string entrada = LeerEntrada(
+            "Ruta de imagen JPG o PNG (Enter sin imagen): ");
 
         // Si no se ingresa una ruta manda el vehículo sin imagen
         if (!string.IsNullOrWhiteSpace(entrada))
@@ -548,19 +608,26 @@ public class ClientUI
 
         return id;
     }
+    
+    private static string LeerEntrada(string mensaje)
+    {
+        Console.Write(mensaje);
+        string? valor = Console.ReadLine();
+
+        if (valor == null ||
+            valor.Trim().Equals(COMANDO_VOLVER, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new OperationCanceledException();
+        }
+
+        return valor;
+    }
 
     private static string LeerCampo(string mensaje)
     {
         while (true)
         {
-            Console.Write(mensaje);
-            string? valor = Console.ReadLine();
-
-            if (valor == null)
-            {
-                throw new OperationCanceledException(
-                    "Se terminó la entrada de consola.");
-            }
+            string valor = LeerEntrada(mensaje);
 
             if (string.IsNullOrWhiteSpace(valor))
             {
@@ -577,4 +644,5 @@ public class ClientUI
             return valor;
         }
     }
+    
 }
