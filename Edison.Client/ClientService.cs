@@ -170,6 +170,39 @@ public class ClientService
 
         return ModeloVehiculo.Deserialize(modeloSerializado);
     }
+    
+    // Payload: [4 bytes de largo de metadata][metadata UTF-8][bytes de imagen].
+// Metadata: Id|Descripcion|Precio|FechaEntrega|Stock|NombreImagenNueva
+    public void ModificarVehiculo(
+        int idModelo,
+        string descripcion,
+        decimal precio,
+        DateTime fechaEntrega,
+        int nuevoStock,
+        string nombreImagenNueva,
+        byte[] imagenNueva)
+    {
+        string textoMetadata = string.Join(
+            ProtocolConstants.SEPARATOR.ToString(),
+            idModelo.ToString(CultureInfo.InvariantCulture),
+            descripcion,
+            precio.ToString(CultureInfo.InvariantCulture),
+            fechaEntrega.ToString("O", CultureInfo.InvariantCulture),
+            nuevoStock.ToString(CultureInfo.InvariantCulture),
+            nombreImagenNueva);
+
+        byte[] metadata = Encoding.UTF8.GetBytes(textoMetadata);
+        byte[] largoMetadata = BitConverter.GetBytes(metadata.Length);
+
+        byte[] datos = new byte[
+            largoMetadata.Length + metadata.Length + imagenNueva.Length];
+
+        largoMetadata.CopyTo(datos, 0);
+        metadata.CopyTo(datos, largoMetadata.Length);
+        imagenNueva.CopyTo(datos, largoMetadata.Length + metadata.Length);
+
+        EnviarSolicitud(ProtocolConstants.CMD_MODIFICAR_VEHICULO, datos);
+    }
 
     // Payload: ID del modelo. El usuario se obtiene de la sesión en el servidor.
     public void EliminarVehiculo(int idModelo)

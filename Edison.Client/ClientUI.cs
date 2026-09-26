@@ -108,6 +108,10 @@ public class ClientUI
             case "3":
                 AltaVehiculo(usuario);
                 break;
+            
+            case "4":
+                ModificarVehiculo(usuario);
+                break;
 
             case "5":
                 EliminarVehiculo(usuario);
@@ -130,7 +134,6 @@ public class ClientUI
                 break;
 
             case "2":
-            case "4":
             case "9":
                 Console.WriteLine("Opción aún no disponible.");
                 break;
@@ -494,6 +497,138 @@ public class ClientUI
 
         Console.WriteLine(creado);
     }
+    
+    private void ModificarVehiculo(string usuario)
+{
+    Console.WriteLine();
+    Console.WriteLine("--- Modificar vehículo ---");
+    Console.WriteLine("Escribí /volver en cualquier pregunta para regresar al menú.");
+
+    List<ModeloVehiculo> todos = _servicio.ListarVehiculos();
+    List<ModeloVehiculo> modificables = new List<ModeloVehiculo>();
+
+    foreach (ModeloVehiculo vehiculo in todos)
+    {
+        if (vehiculo.CreadoPorUsuario == usuario &&
+            vehiculo.UnidadesDisponibles > 0)
+        {
+            modificables.Add(vehiculo);
+        }
+    }
+
+    if (modificables.Count == 0)
+    {
+        Console.WriteLine("No tenés vehículos con unidades disponibles para modificar.");
+        return;
+    }
+
+    foreach (ModeloVehiculo vehiculo in modificables)
+    {
+        Console.WriteLine(vehiculo);
+    }
+
+    ModeloVehiculo elegido = ElegirVehiculo(
+        modificables, "ID del vehículo a modificar: ");
+
+    Console.WriteLine($"Modelo: {elegido.NombreModelo}");
+    Console.WriteLine($"Descripción actual: {elegido.Descripcion}");
+    Console.WriteLine($"Precio actual: {elegido.Precio}");
+    Console.WriteLine(
+        $"Fecha actual: {elegido.FechaEntregaPrometida:dd/MM/yyyy}");
+    Console.WriteLine($"Stock actual: {elegido.StockInicial}");
+    Console.WriteLine(
+        "Ingresá todos los valores nuevos. Si alguno no cambia, repetí el actual.");
+
+    string descripcion = LeerCampo("Nueva descripción: ");
+    decimal precio = LeerPrecio();
+    DateTime fechaEntrega = LeerFechaEntrega();
+    int nuevoStock = LeerStock();
+
+    string nombreImagenNueva = string.Empty;
+    byte[] imagenNueva = Array.Empty<byte>();
+
+    string entrada = LeerEntrada(
+        "Ruta de imagen JPG o PNG (Enter para conservar la actual): ");
+
+    if (!string.IsNullOrWhiteSpace(entrada))
+    {
+        string ruta = entrada.Trim().Trim('"');
+
+        try
+        {
+            if (!File.Exists(ruta))
+            {
+                Console.WriteLine("No existe ese archivo. No se envió la modificación.");
+                return;
+            }
+
+            string extension = Path.GetExtension(ruta).ToLowerInvariant();
+
+            if (extension != ".jpg" &&
+                extension != ".jpeg" &&
+                extension != ".png")
+            {
+                Console.WriteLine(
+                    "Seleccioná un JPG o PNG. No se envió la modificación.");
+                return;
+            }
+
+            imagenNueva = File.ReadAllBytes(ruta);
+
+            if (imagenNueva.Length == 0)
+            {
+                Console.WriteLine(
+                    "La imagen está vacía. No se envió la modificación.");
+                return;
+            }
+
+            nombreImagenNueva = Guid.NewGuid().ToString("N") + extension;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            Console.WriteLine(
+                "No tenés permiso para leer la imagen. No se envió la modificación.");
+            return;
+        }
+        catch (IOException ex)
+        {
+            Console.WriteLine(
+                $"No se pudo leer la imagen: {ex.Message}. No se envió la modificación.");
+            return;
+        }
+        catch (ArgumentException ex)
+        {
+            Console.WriteLine(
+                $"La ruta no es válida: {ex.Message}. No se envió la modificación.");
+            return;
+        }
+        catch (NotSupportedException ex)
+        {
+            Console.WriteLine(
+                $"La ruta no es compatible: {ex.Message}. No se envió la modificación.");
+            return;
+        }
+    }
+
+    string confirmacion = LeerEntrada("¿Guardar estos cambios? (s/n): ");
+
+    if (!confirmacion.Trim().Equals("s", StringComparison.OrdinalIgnoreCase))
+    {
+        Console.WriteLine("Modificación cancelada.");
+        return;
+    }
+
+    _servicio.ModificarVehiculo(
+        elegido.Id,
+        descripcion,
+        precio,
+        fechaEntrega,
+        nuevoStock,
+        nombreImagenNueva,
+        imagenNueva);
+
+    Console.WriteLine("Vehículo modificado correctamente.");
+}
 
     private static decimal LeerPrecio()
     {

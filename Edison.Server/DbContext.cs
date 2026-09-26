@@ -294,9 +294,77 @@ namespace Edison.Server
                 (r.Estado == EstadoReserva.Pendiente || r.Estado == EstadoReserva.Confirmada));
         }
 
-        // Modifica los datos de un modelo existente (CR3). Solo el usuario creador puede
-        // hacerlo, y el nuevo stock no puede quedar por debajo de las reservas Confirmadas (CR5): las
-        // Pendientes todavía no afectan al stock y pueden terminar rechazadas cuando se procesen.
+// Comprueba las reglas antes de guardar una imagen. Devuelve null si se puede
+// modificar, o el motivo del rechazo. No devuelve el modelo compartido.
+        public string? ObtenerErrorModificacionModeloVehiculo(
+            int idModeloVehiculo,
+            string descripcion,
+            decimal precio,
+            int nuevoStock,
+            string usuarioSolicitante)
+        {
+            lock (_padlock)
+            {
+                ModeloVehiculo? modelo = _modelosVehiculo
+                    .FirstOrDefault(m => m.Id == idModeloVehiculo);
+
+                if (modelo == null)
+                {
+                    return "El modelo de vehículo no existe.";
+                }
+
+                return ObtenerErrorModificacionSinLock(
+                    modelo, descripcion, precio, nuevoStock, usuarioSolicitante);
+            }
+        }
+
+// Se llama únicamente mientras ya está tomado _padlock.
+        private string? ObtenerErrorModificacionSinLock(
+            ModeloVehiculo modelo,
+            string descripcion,
+            decimal precio,
+            int nuevoStock,
+            string usuarioSolicitante)
+        {
+            if (!EsCreador(modelo, usuarioSolicitante))
+            {
+                return "Solo el creador puede modificar este modelo.";
+            }
+
+            if (modelo.UnidadesDisponibles <= 0)
+            {
+                return "No quedan unidades disponibles para modificar el modelo.";
+            }
+
+            if (string.IsNullOrWhiteSpace(descripcion) ||
+                descripcion.Contains('|') ||
+                descripcion.Contains('\n') ||
+                descripcion.Contains('\r') ||
+                precio <= 0 ||
+                nuevoStock < 0)
+            {
+                return "Los datos nuevos del modelo no son válidos.";
+            }
+
+            // Solo las confirmadas descuentan unidades del stock.
+            int confirmadas = _reservas.Count(r =>
+                r.IdModeloVehiculo == modelo.Id &&
+                r.Estado == EstadoReserva.Confirmada);
+
+            // Si cambia el stock, la letra pide que sea MAYOR que las reservas.
+            // Si no cambia, permite modificar únicamente otros datos.
+            if (nuevoStock != modelo.StockInicial &&
+                nuevoStock <= confirmadas)
+            {
+                return
+                    $"El nuevo stock debe ser mayor que las reservas confirmadas ({confirmadas}).";
+            }
+
+            return null;
+        }
+
+// Vuelve a validar bajo el mismo lock que protege la modificación:
+// el estado pudo cambiar mientras Program guardaba la imagen.
         public bool ModificarModeloVehiculo(
             int idModeloVehiculo,
             string descripcion,
@@ -305,13 +373,16 @@ namespace Edison.Server
             int nuevoStock,
             string nombreImagenNueva,
             string usuarioSolicitante,
-            out string mensajeError)
+            out string mensajeError,
+            out string? nombreImagenAnterior)
         {
             lock (_padlock)
             {
                 mensajeError = string.Empty;
+                nombreImagenAnterior = null;
 
-                ModeloVehiculo? modelo = _modelosVehiculo.FirstOrDefault(m => m.Id == idModeloVehiculo);
+                ModeloVehiculo? modelo = _modelosVehiculo
+                    .FirstOrDefault(m => m.Id == idModeloVehiculo);
 
                 if (modelo == null)
                 {
@@ -319,21 +390,18 @@ namespace Edison.Server
                     return false;
                 }
 
-                if (!EsCreador(modelo, usuarioSolicitante))
+                string? error = ObtenerErrorModificacionSinLock(
+                    modelo, descripcion, precio, nuevoStock, usuarioSolicitante);
+
+                if (error != null)
                 {
-                    mensajeError = "Solo el usuario que creó el modelo puede modificarlo.";
+                    mensajeError = error;
                     return false;
                 }
 
-                int confirmadas = _reservas.Count(r => r.IdModeloVehiculo == idModeloVehiculo &&
+                int confirmadas = _reservas.Count(r =>
+                    r.IdModeloVehiculo == idModeloVehiculo &&
                     r.Estado == EstadoReserva.Confirmada);
-
-                if (nuevoStock < confirmadas)
-                {
-                    mensajeError =
-                        $"El nuevo stock ({nuevoStock}) no puede ser menor a las reservas confirmadas ({confirmadas}).";
-                    return false;
-                }
 
                 modelo.Descripcion = descripcion;
                 modelo.Precio = precio;
@@ -344,10 +412,13 @@ namespace Edison.Server
 
                 if (!string.IsNullOrWhiteSpace(nombreImagenNueva))
                 {
+                    nombreImagenAnterior = modelo.NombreImagen;
                     modelo.NombreImagen = nombreImagenNueva;
                 }
 
-                RegistrarActividad(usuarioSolicitante, TipoActividad.VehiculoModificado,
+                RegistrarActividad(
+                    usuarioSolicitante,
+                    TipoActividad.VehiculoModificado,
                     $"Modificación del modelo {modelo.NombreModelo}");
 
                 return true;
