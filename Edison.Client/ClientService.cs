@@ -171,6 +171,17 @@ public class ClientService
         return ModeloVehiculo.Deserialize(modeloSerializado);
     }
 
+    // Payload: ID del modelo. El usuario se obtiene de la sesión en el servidor.
+    public void EliminarVehiculo(int idModelo)
+    {
+        byte[] datos = Encoding.UTF8.GetBytes(
+            idModelo.ToString(CultureInfo.InvariantCulture));
+
+        EnviarSolicitud(
+            ProtocolConstants.CMD_ELIMINAR_VEHICULO,
+            datos);
+    }
+    
     private Frame EnviarSolicitud(short comando, byte[] datos)
     {
         Frame solicitud = new Frame(
