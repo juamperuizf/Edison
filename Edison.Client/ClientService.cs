@@ -115,7 +115,34 @@ public class ClientService
 
         return Reserva.Deserialize(reservaSerializada);
     }
+    
+    public List<ActividadHistorial> MiHistorial()
+    {
+        Frame respuesta = EnviarSolicitud(
+            ProtocolConstants.CMD_HISTORIAL,
+            Array.Empty<byte>());
 
+        string texto = Encoding.UTF8.GetString(respuesta.Data);
+        List<ActividadHistorial> actividades = new List<ActividadHistorial>();
+
+        if (string.IsNullOrEmpty(texto))
+        {
+            return actividades;
+        }
+
+        string[] lineas = texto.Split(ProtocolConstants.LINE_SEPARATOR);
+
+        foreach (string linea in lineas)
+        {
+            if (!string.IsNullOrEmpty(linea))
+            {
+                actividades.Add(ActividadHistorial.Deserialize(linea));
+            }
+        }
+
+        return actividades;
+    }
+    
     // Sin payload. Respuesta: una reserva serializada por línea, o vacío si no hay.
     public List<Reserva> MisReservas()
     {

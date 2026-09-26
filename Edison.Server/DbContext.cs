@@ -112,7 +112,20 @@ namespace Edison.Server
                 return string.Join("\n", _modelosVehiculo.Select(m => m.Serialize()));
             }
         }
-
+        // Devuelve solamente las actividades del usuario autenticado.
+        // Se serializa dentro del lock porque la lista es compartida.
+        public string ObtenerHistorialDeUsuario(string nombreUsuario)
+        {
+            lock (_padlock)
+            {
+                return string.Join(ProtocolConstants.LINE_SEPARATOR,
+                    _historialActividades
+                        .Where(a => a.NombreUsuario == nombreUsuario)
+                        .OrderByDescending(a => a.Id)
+                        .Select(a => a.Serialize()));
+            }
+        }
+        
         // Reservas del usuario (CR9), de la más vieja a la más nueva, una Reserva.Serialize() por
         // línea. Se serializa dentro del lock por el mismo motivo que ObtenerListadoVehiculos: el
         // hilo de fondo cambia Estado y UltimaActualizacion de estas mismas reservas al procesarlas.
