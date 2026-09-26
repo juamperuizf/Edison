@@ -386,42 +386,158 @@ class Server
         string listado = DbContext.Instance.ObtenerListadoVehiculos();
         Respuestas.EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(listado));
     }
-
-    // Payload: IdModelo|Descripcion|Precio|FechaEntregaPrometida|NuevoStock|NombreImagenNueva.
+    
+    
     // El usuario solicitante es el de la sesión, nunca viaja en el payload.
-    private static void ManejarModificarVehiculo(Socket clientSocket, short cmd, byte[] data, SesionCliente sesion)
+    // Payload: [4 bytes largo metadata][Id|Descripcion|Precio|Fecha|Stock|NombreImagen][imagen]
+    private static void ManejarModificarVehiculo(
+        Socket clientSocket, short cmd, byte[] data, SesionCliente sesion)
     {
-        string[] partes = Encoding.UTF8.GetString(data).Split('|');
+        if (data.Length < 4)
+        {
+            throw new FormatException("Falta el largo de la metadata.");
+        }
 
-        // Sin este chequeo, un cliente con el formato viejo (usuario al final) se aceptaría en
-        // silencio ignorando el campo de más; así responde ER por el catch de ProcesarComando.
+        int largoMetadata = BitConverter.ToInt32(data, 0);
+
+        if (largoMetadata < 0 || largoMetadata > data.Length - 4)
+        {
+            throw new FormatException("Largo de metadata inválido.");
+        }
+
+        string metadata = Encoding.UTF8.GetString(data, 4, largoMetadata);
+        string[] partes = metadata.Split(ProtocolConstants.SEPARATOR);
+
         if (partes.Length != CANTIDAD_CAMPOS_MODIFICAR_VEHICULO)
         {
             throw new FormatException(
-                $"Se esperaban {CANTIDAD_CAMPOS_MODIFICAR_VEHICULO} campos y llegaron {partes.Length}.");
+                $"Se esperaban {CANTIDAD_CAMPOS_MODIFICAR_VEHICULO} campos.");
         }
 
         int idModelo = int.Parse(partes[0], CultureInfo.InvariantCulture);
         string descripcion = partes[1];
         decimal precio = decimal.Parse(partes[2], CultureInfo.InvariantCulture);
-        DateTime fechaEntrega = DateTime.Parse(partes[3], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+        DateTime fechaEntrega = DateTime.Parse(
+            partes[3], CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
         int nuevoStock = int.Parse(partes[4], CultureInfo.InvariantCulture);
-        string nombreImagenNueva = partes[5];
-        string usuarioSolicitante = sesion.NombreUsuario!;
+        string nombreImagenRecibido = partes[5];
+
+        byte[] imagenBytes = data.Skip(4 + largoMetadata).ToArray();
+
+        if (imagenBytes.Length == 0 && nombreImagenRecibido.Length > 0)
+        {
+            throw new FormatException("Se indicó una imagen sin enviar sus bytes.");
+        }
+
+        if (imagenBytes.Length > 0 &&
+            string.IsNullOrWhiteSpace(nombreImagenRecibido))
+        {
+            throw new FormatException("Falta el nombre de la imagen enviada.");
+        }
+
+        string? errorPrevio = DbContext.Instance.ObtenerErrorModificacionModeloVehiculo(
+            idModelo,
+            descripcion,
+            precio,
+            nuevoStock,
+            sesion.NombreUsuario!);
+
+        if (errorPrevio != null)
+        {
+            Respuestas.EnviarError(clientSocket, cmd, errorPrevio);
+            return;
+        }
+
+        string nombreImagenNueva = string.Empty;
+
+        if (imagenBytes.Length > 0)
+        {
+            string extension = Path.GetExtension(nombreImagenRecibido)
+                .ToLowerInvariant();
+
+            if (extension != ".jpg" &&
+                extension != ".jpeg" &&
+                extension != ".png")
+            {
+                throw new FormatException("La imagen debe ser JPG o PNG.");
+            }
+
+            // El servidor elige el nombre: no usa una ruta enviada por el cliente.
+            nombreImagenNueva = Guid.NewGuid().ToString("N") + extension;
+
+            string carpeta = Path.Combine(AppContext.BaseDirectory, "Imagenes");
+            string ruta = Path.Combine(carpeta, nombreImagenNueva);
+
+            try
+            {
+                Directory.CreateDirectory(carpeta);
+                File.WriteAllBytes(ruta, imagenBytes);
+            }
+            catch (IOException)
+            {
+                BorrarImagenSiExiste(nombreImagenNueva);
+                Respuestas.EnviarError(
+                    clientSocket, cmd, "No se pudo guardar la nueva imagen.");
+                return;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                BorrarImagenSiExiste(nombreImagenNueva);
+                Respuestas.EnviarError(
+                    clientSocket, cmd, "No hay permiso para guardar la nueva imagen.");
+                return;
+            }
+        }
 
         bool exito = DbContext.Instance.ModificarModeloVehiculo(
-            idModelo, descripcion, precio, fechaEntrega, nuevoStock, nombreImagenNueva, usuarioSolicitante,
-            out string mensajeError);
+            idModelo,
+            descripcion,
+            precio,
+            fechaEntrega,
+            nuevoStock,
+            nombreImagenNueva,
+            sesion.NombreUsuario!,
+            out string mensajeError,
+            out string? nombreImagenAnterior);
 
-        if (exito)
+        if (!exito)
         {
-            Respuestas.EnviarOk(clientSocket, cmd, Array.Empty<byte>());
-        }
-        else
-        {
+            // La imagen se había preparado, pero el modelo no fue modificado.
+            BorrarImagenSiExiste(nombreImagenNueva);
             Respuestas.EnviarError(clientSocket, cmd, mensajeError);
+            return;
         }
+
+        // Solo hay imagen anterior para borrar cuando se reemplazó por otra.
+        BorrarImagenSiExiste(nombreImagenAnterior);
+        Respuestas.EnviarOk(clientSocket, cmd, Array.Empty<byte>());
     }
+
+private static void BorrarImagenSiExiste(string? nombreImagen)
+{
+    if (string.IsNullOrWhiteSpace(nombreImagen))
+    {
+        return;
+    }
+
+    string carpeta = Path.Combine(AppContext.BaseDirectory, "Imagenes");
+    string ruta = Path.Combine(carpeta, Path.GetFileName(nombreImagen));
+
+    try
+    {
+        File.Delete(ruta);
+    }
+    catch (IOException ex)
+    {
+        Console.WriteLine(
+            $"No se pudo borrar la imagen '{nombreImagen}': {ex.Message}");
+    }
+    catch (UnauthorizedAccessException ex)
+    {
+        Console.WriteLine(
+            $"No hay permiso para borrar la imagen '{nombreImagen}': {ex.Message}");
+    }
+}
 
     // Payload: IdModelo. El usuario solicitante es el de la sesión, nunca viaja en el payload.
     private static void ManejarEliminarVehiculo(Socket clientSocket, short cmd, byte[] data, SesionCliente sesion)
