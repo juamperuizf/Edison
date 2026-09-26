@@ -127,13 +127,16 @@ public class ClientUI
             case "8":
                 MisReservas();
                 break;
+            
+            case "9":
+                MostrarHistorial();
+                break;
 
             case "10":
                 CerrarSesion();
                 break;
 
             case "2":
-            case "9":
                 Console.WriteLine("Opción aún no disponible.");
                 break;
 
@@ -738,6 +741,29 @@ public class ClientUI
     Console.WriteLine("Vehículo modificado correctamente.");
 }
 
+    private void MostrarHistorial()
+    {
+        List<ActividadHistorial> actividades = _servicio.MiHistorial();
+
+        Console.WriteLine();
+        Console.WriteLine("--- Mi historial ---");
+
+        if (actividades.Count == 0)
+        {
+            Console.WriteLine("No tenés actividades registradas.");
+            return;
+        }
+
+        foreach (ActividadHistorial actividad in actividades)
+        {
+            string fecha = actividad.FechaHora.ToString(
+                FORMATO_FECHA_HORA, CultureInfo.InvariantCulture);
+
+            Console.WriteLine(
+                $"{fecha} - {actividad.TipoActividad}: {actividad.Detalle}");
+        }
+    }
+    
     private static decimal LeerPrecio()
     {
         while (true)
