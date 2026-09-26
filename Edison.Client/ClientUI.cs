@@ -101,8 +101,7 @@ public class ClientUI
         switch (opcion)
         {
             case "1":
-                // Hasta que exista la búsqueda con filtros (CR7) se lista todo
-                ListarVehiculos();
+                BuscarVehiculos();
                 break;
 
             case "3":
@@ -196,25 +195,134 @@ public class ClientUI
             Console.WriteLine("Sesión cerrada.");
         }
     }
+    private void BuscarVehiculos()
+{
+    Console.WriteLine();
+    Console.WriteLine("--- Buscar vehículos disponibles ---");
+    Console.WriteLine("Escribí /volver en cualquier pregunta para regresar al menú.");
+    Console.WriteLine("Presioná Enter para omitir un filtro.");
 
-    private void ListarVehiculos()
+    string nombre = LeerEntrada("Nombre del modelo contiene: ").Trim();
+
+    decimal? precioMaximo = null;
+
+    while (true)
     {
-        List<ModeloVehiculo> vehiculos = _servicio.ListarVehiculos();
+        string texto = LeerEntrada(
+            "Precio máximo, con punto decimal (ejemplo: 25000.50): ").Trim();
 
-        Console.WriteLine();
-        Console.WriteLine("--- Vehículos ---");
-
-        if (vehiculos.Count == 0)
+        if (texto.Length == 0)
         {
-            Console.WriteLine("No hay vehículos registrados.");
-            return;
+            break;
         }
 
-        foreach (ModeloVehiculo vehiculo in vehiculos)
+        try
         {
-            Console.WriteLine(vehiculo);
+            decimal precio = decimal.Parse(
+                texto,
+                NumberStyles.AllowDecimalPoint,
+                CultureInfo.InvariantCulture);
+
+            if (precio > 0)
+            {
+                precioMaximo = precio;
+                break;
+            }
         }
+        catch (FormatException)
+        {
+            // Se muestra el mismo mensaje para formato inválido y valor no positivo.
+        }
+        catch (OverflowException)
+        {
+            // Se vuelve a pedir un precio representable.
+        }
+
+        Console.WriteLine("Ingresá un precio mayor que cero o Enter para omitir.");
     }
+
+    int? unidadesMinimas = null;
+
+    while (true)
+    {
+        string texto = LeerEntrada("Unidades disponibles mínimas: ").Trim();
+
+        if (texto.Length == 0)
+        {
+            break;
+        }
+
+        try
+        {
+            int unidades = int.Parse(
+                texto,
+                NumberStyles.Integer,
+                CultureInfo.InvariantCulture);
+
+            if (unidades > 0)
+            {
+                unidadesMinimas = unidades;
+                break;
+            }
+        }
+        catch (FormatException)
+        {
+            // Se vuelve a pedir un número entero.
+        }
+        catch (OverflowException)
+        {
+            // Se vuelve a pedir un número representable.
+        }
+
+        Console.WriteLine("Ingresá un entero mayor que cero o Enter para omitir.");
+    }
+
+    List<ModeloVehiculo> todos = _servicio.ListarVehiculos();
+    List<ModeloVehiculo> encontrados = new List<ModeloVehiculo>();
+
+    foreach (ModeloVehiculo vehiculo in todos)
+    {
+        if (vehiculo.UnidadesDisponibles <= 0)
+        {
+            continue;
+        }
+
+        if (nombre.Length > 0 &&
+            !vehiculo.NombreModelo.Contains(
+                nombre, StringComparison.OrdinalIgnoreCase))
+        {
+            continue;
+        }
+
+        if (precioMaximo != null &&
+            vehiculo.Precio > precioMaximo.Value)
+        {
+            continue;
+        }
+
+        if (unidadesMinimas != null &&
+            vehiculo.UnidadesDisponibles < unidadesMinimas.Value)
+        {
+            continue;
+        }
+
+        encontrados.Add(vehiculo);
+    }
+
+    if (encontrados.Count == 0)
+    {
+        Console.WriteLine("No hay vehículos disponibles que cumplan esos filtros.");
+        return;
+    }
+
+    Console.WriteLine();
+    Console.WriteLine($"Resultados: {encontrados.Count}");
+
+    foreach (ModeloVehiculo vehiculo in encontrados)
+    {
+        Console.WriteLine(vehiculo);
+    }
+}
     
     private void EliminarVehiculo(string usuario)
     {
