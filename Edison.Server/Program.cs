@@ -346,6 +346,10 @@ class Server
                 case ProtocolConstants.CMD_ELIMINAR_VEHICULO:
                     ManejarEliminarVehiculo(clientSocket, cmd, requestFrame.Data, sesion);
                     break;
+                
+                case ProtocolConstants.CMD_HISTORIAL:
+                    ManejarHistorial(clientSocket, cmd, sesion);
+                    break;
 
                 default:
                     Respuestas.EnviarError(clientSocket, cmd, "Comando no soportado.");
@@ -571,5 +575,15 @@ private static void BorrarImagenSiExiste(string? nombreImagen)
         }
 
         Respuestas.EnviarOk(clientSocket, cmd, Array.Empty<byte>());
+    }
+    
+    private static void ManejarHistorial(
+        Socket clientSocket, short cmd, SesionCliente sesion)
+    {
+        string historial = DbContext.Instance
+            .ObtenerHistorialDeUsuario(sesion.NombreUsuario!);
+
+        Respuestas.EnviarOk(
+            clientSocket, cmd, Encoding.UTF8.GetBytes(historial));
     }
 }
