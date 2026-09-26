@@ -104,6 +104,10 @@ public class ClientUI
                 AltaVehiculo(usuario);
                 break;
 
+            case "5":
+                EliminarVehiculo();
+                break;
+            
             case "6":
                 ReservarVehiculo();
                 break;
@@ -122,7 +126,6 @@ public class ClientUI
 
             case "2":
             case "4":
-            case "5":
             case "9":
                 Console.WriteLine("Opción aún no disponible.");
                 break;
@@ -203,6 +206,41 @@ public class ClientUI
         {
             Console.WriteLine(vehiculo);
         }
+    }
+    
+    private void EliminarVehiculo()
+    {
+        Console.WriteLine();
+        Console.WriteLine("--- Eliminar vehículo ---");
+
+        List<ModeloVehiculo> vehiculos = _servicio.ListarVehiculos();
+
+        if (vehiculos.Count == 0)
+        {
+            Console.WriteLine("No hay vehículos registrados.");
+            return;
+        }
+
+        foreach (ModeloVehiculo vehiculo in vehiculos)
+        {
+            Console.WriteLine(
+                $"{vehiculo} - Creador: {vehiculo.CreadoPorUsuario}");
+        }
+
+        int idModelo = LeerId("ID del vehículo a eliminar: ");
+
+        Console.Write($"¿Confirmás la baja del vehículo {idModelo}? (s/n): ");
+        string? respuesta = Console.ReadLine();
+
+        if (respuesta == null ||
+            !respuesta.Trim().Equals("s", StringComparison.OrdinalIgnoreCase))
+        {
+            Console.WriteLine("Baja cancelada.");
+            return;
+        }
+
+        _servicio.EliminarVehiculo(idModelo);
+        Console.WriteLine("Vehículo eliminado correctamente.");
     }
 
     private void ReservarVehiculo()
