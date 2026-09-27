@@ -20,9 +20,17 @@ class Program
             int localPort =
                 int.Parse(SettingsManager.Read(ConfigKeys.LocalPort, "0"));
 
-            IPAddress remoteIp =
-                IPAddress.Parse(SettingsManager.Read(ConfigKeys.ServerIp));
+            string ipPorDefecto = SettingsManager.Read(ConfigKeys.ServerIp);
 
+            Console.Write($"IP del servidor (Enter para usar {ipPorDefecto}): ");
+            string? ipIngresada = Console.ReadLine();
+
+            string ipServidor = string.IsNullOrWhiteSpace(ipIngresada)
+                ? ipPorDefecto
+                : ipIngresada.Trim();
+
+            IPAddress remoteIp = IPAddress.Parse(ipServidor);
+            
             int remotePort =
                 int.Parse(SettingsManager.Read(ConfigKeys.ServerPort));
 
