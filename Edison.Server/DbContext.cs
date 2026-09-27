@@ -84,17 +84,33 @@ namespace Edison.Server
         // Asigna Id, creador y unidades iniciales, agrega el modelo y deja registro en el historial.
         // El creador sale de la sesión del servidor: lo que haya mandado el cliente en
         // CreadoPorUsuario se pisa, porque si no cualquiera podría crear modelos a nombre de otro.
-        public ModeloVehiculo AgregarModeloVehiculo(ModeloVehiculo modelo, string creadoPorUsuario)
+        public ModeloVehiculo? AgregarModeloVehiculo(
+            ModeloVehiculo modelo,
+            string creadoPorUsuario)
         {
             lock (_padlock)
             {
+                bool nombreRepetido = _modelosVehiculo.Any(m =>
+                    string.Equals(
+                        m.NombreModelo,
+                        modelo.NombreModelo,
+                        StringComparison.OrdinalIgnoreCase));
+
+                if (nombreRepetido)
+                {
+                    return null;
+                }
+
                 modelo.Id = _proximoIdModelo++;
                 modelo.CreadoPorUsuario = creadoPorUsuario;
                 modelo.UnidadesDisponibles = modelo.StockInicial;
                 modelo.UnidadesReservadas = 0;
 
                 _modelosVehiculo.Add(modelo);
-                RegistrarActividad(modelo.CreadoPorUsuario, TipoActividad.VehiculoCreado,
+
+                RegistrarActividad(
+                    modelo.CreadoPorUsuario,
+                    TipoActividad.VehiculoCreado,
                     $"Alta de modelo {modelo.NombreModelo}");
 
                 return modelo;
