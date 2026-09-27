@@ -438,6 +438,18 @@ namespace Edison.Server
             }
         }
 
+        // null: modelo inexistente -  vacío: modelo sin imagen.
+        public string? ObtenerNombreImagenDeModelo(int idModelo)
+        {
+            lock (_padlock)
+            {
+                ModeloVehiculo? modelo = _modelosVehiculo
+                    .FirstOrDefault(m => m.Id == idModelo);
+
+                return modelo?.NombreImagen;
+            }
+        }
+        
         // Da de baja un modelo (CR4). Rechaza la baja si no existe, si el solicitante no está autorizado,
         // o si tiene reservas Pendientes/Confirmadas asociadas. Devuelve el nombre de imagen a borrar
         // físicamente del disco para que lo maneje la capa de Program.cs (SR3).

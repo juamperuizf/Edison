@@ -350,6 +350,10 @@ class Server
                 case ProtocolConstants.CMD_HISTORIAL:
                     ManejarHistorial(clientSocket, cmd, sesion);
                     break;
+                
+                case ProtocolConstants.CMD_DESCARGAR_IMAGEN:
+                    ManejarDescargarImagen(clientSocket, cmd, requestFrame.Data);
+                    break;
 
                 default:
                     Respuestas.EnviarError(clientSocket, cmd, "Comando no soportado.");
@@ -586,4 +590,98 @@ private static void BorrarImagenSiExiste(string? nombreImagen)
         Respuestas.EnviarOk(
             clientSocket, cmd, Encoding.UTF8.GetBytes(historial));
     }
+    
+    private static void ManejarDescargarImagen(
+    Socket clientSocket, short cmd, byte[] data)
+{
+    int idModelo = int.Parse(
+        Encoding.UTF8.GetString(data),
+        CultureInfo.InvariantCulture);
+
+    string? nombreImagen = DbContext.Instance
+        .ObtenerNombreImagenDeModelo(idModelo);
+
+    if (nombreImagen == null)
+    {
+        Respuestas.EnviarError(
+            clientSocket, cmd, "El modelo de vehículo no existe.");
+        return;
+    }
+
+    if (string.IsNullOrWhiteSpace(nombreImagen))
+    {
+        Respuestas.EnviarError(
+            clientSocket, cmd, "Este vehículo no tiene imagen.");
+        return;
+    }
+
+    string nombreSeguro = Path.GetFileName(nombreImagen) ?? string.Empty;
+
+    if (nombreSeguro.Length == 0)
+    {
+        Respuestas.EnviarError(
+            clientSocket, cmd, "El nombre de la imagen no es válido.");
+        return;
+    }
+
+    string ruta = Path.Combine(
+        AppContext.BaseDirectory, "Imagenes", nombreSeguro);
+
+    try
+    {
+        FileInfo archivo = new FileInfo(ruta);
+
+        if (!archivo.Exists)
+        {
+            Respuestas.EnviarError(
+                clientSocket, cmd, "La imagen no está disponible en el servidor.");
+            return;
+        }
+
+        byte[] nombreBytes = Encoding.UTF8.GetBytes(nombreSeguro);
+
+        // Tres bytes corresponden al prefijo "OK|" de la respuesta.
+        int maximoImagen = ProtocolConstants.MAX_DATA_LENGTH
+            - 3 - sizeof(int) - nombreBytes.Length;
+
+        if (archivo.Length > maximoImagen)
+        {
+            Respuestas.EnviarError(
+                clientSocket, cmd, "La imagen supera el tamaño permitido.");
+            return;
+        }
+
+        byte[] imagenBytes = File.ReadAllBytes(ruta);
+
+        if (imagenBytes.Length > maximoImagen)
+        {
+            Respuestas.EnviarError(
+                clientSocket, cmd, "La imagen supera el tamaño permitido.");
+            return;
+        }
+
+        byte[] largoNombre = BitConverter.GetBytes(nombreBytes.Length);
+        byte[] respuesta = new byte[
+            largoNombre.Length + nombreBytes.Length + imagenBytes.Length];
+
+        largoNombre.CopyTo(respuesta, 0);
+        nombreBytes.CopyTo(respuesta, largoNombre.Length);
+        imagenBytes.CopyTo(
+            respuesta, largoNombre.Length + nombreBytes.Length);
+
+        Respuestas.EnviarOk(clientSocket, cmd, respuesta);
+    }
+    catch (IOException ex)
+    {
+        Console.WriteLine($"No se pudo leer la imagen: {ex.Message}");
+        Respuestas.EnviarError(
+            clientSocket, cmd, "No se pudo leer la imagen.");
+    }
+    catch (UnauthorizedAccessException ex)
+    {
+        Console.WriteLine($"Sin permiso para leer la imagen: {ex.Message}");
+        Respuestas.EnviarError(
+            clientSocket, cmd, "No se pudo leer la imagen.");
+    }
+}
 }

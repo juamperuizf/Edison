@@ -46,5 +46,6 @@ namespace Edison.Network
         public const short CMD_LOGOUT = 12;
         public const short CMD_CANCELAR_RESERVA = 16;
         public const short CMD_MIS_RESERVAS = 17;
+        public const short CMD_DESCARGAR_IMAGEN = 18;
     }
 }
