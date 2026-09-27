@@ -369,24 +369,119 @@ class Server
 
     // Payload: [4 bytes largo de metadata][metadata = ModeloVehiculo.Serialize(), con Id=0 y
     // UnidadesDisponibles=UnidadesReservadas=0 como placeholders][bytes de la imagen]
-    private static void ManejarAltaVehiculo(Socket clientSocket, short cmd, byte[] data, SesionCliente sesion)
+    private static void ManejarAltaVehiculo(
+    Socket clientSocket,
+    short cmd,
+    byte[] data,
+    SesionCliente sesion)
+{
+    if (data.Length < sizeof(int))
     {
-        int largoMetadata = BitConverter.ToInt32(data, 0);
-        string metadata = Encoding.UTF8.GetString(data, 4, largoMetadata);
-        byte[] imagenBytes = data.Skip(4 + largoMetadata).ToArray();
+        throw new FormatException("Falta el largo de la metadata.");
+    }
 
-        ModeloVehiculo modelo = ModeloVehiculo.Deserialize(metadata);
-        modelo = DbContext.Instance.AgregarModeloVehiculo(modelo, sesion.NombreUsuario!);
+    int largoMetadata = BitConverter.ToInt32(data, 0);
 
-        if (imagenBytes.Length > 0 && !string.IsNullOrWhiteSpace(modelo.NombreImagen))
+    if (largoMetadata < 0 || largoMetadata > data.Length - sizeof(int))
+    {
+        throw new FormatException("Largo de metadata inválido.");
+    }
+
+    string metadata = Encoding.UTF8.GetString(data, 4, largoMetadata);
+    byte[] imagenBytes = data.Skip(4 + largoMetadata).ToArray();
+
+    ModeloVehiculo modelo = ModeloVehiculo.Deserialize(metadata);
+    modelo.NombreModelo = modelo.NombreModelo.Trim();
+
+    if (!ValidacionCampos.EsCampoValido(modelo.NombreModelo) ||
+        !ValidacionCampos.EsCampoValido(modelo.Descripcion) ||
+        modelo.Precio <= 0 ||
+        modelo.StockInicial < 0)
+    {
+        Respuestas.EnviarError(
+            clientSocket, cmd, "Los datos del modelo no son válidos.");
+        return;
+    }
+
+    if (imagenBytes.Length == 0 &&
+        !string.IsNullOrWhiteSpace(modelo.NombreImagen))
+    {
+        Respuestas.EnviarError(
+            clientSocket, cmd, "Se indicó una imagen sin enviar su contenido.");
+        return;
+    }
+
+    if (imagenBytes.Length > 0 &&
+        string.IsNullOrWhiteSpace(modelo.NombreImagen))
+    {
+        Respuestas.EnviarError(
+            clientSocket, cmd, "Falta el nombre de la imagen enviada.");
+        return;
+    }
+
+    string nombreImagenGuardada = string.Empty;
+
+    if (imagenBytes.Length > 0)
+    {
+        string extension = Path.GetExtension(modelo.NombreImagen)
+            .ToLowerInvariant();
+
+        if (extension != ".jpg" &&
+            extension != ".jpeg" &&
+            extension != ".png")
         {
-            string carpetaImagenes = Path.Combine(AppContext.BaseDirectory, "Imagenes");
-            Directory.CreateDirectory(carpetaImagenes);
-            File.WriteAllBytes(Path.Combine(carpetaImagenes, modelo.NombreImagen), imagenBytes);
+            Respuestas.EnviarError(
+                clientSocket, cmd, "La imagen debe ser JPG o PNG.");
+            return;
         }
 
-        Respuestas.EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(modelo.Serialize()));
+        // Usamos únicamente la extensión recibida.
+        // El nombre y la ruta del archivo los decide el servidor.
+        nombreImagenGuardada = Guid.NewGuid().ToString("N") + extension;
+
+        string carpetaImagenes = Path.Combine(
+            AppContext.BaseDirectory, "Imagenes");
+
+        try
+        {
+            Directory.CreateDirectory(carpetaImagenes);
+
+            File.WriteAllBytes(
+                Path.Combine(carpetaImagenes, nombreImagenGuardada),
+                imagenBytes);
+        }
+        catch (IOException)
+        {
+            BorrarImagenSiExiste(nombreImagenGuardada);
+            Respuestas.EnviarError(
+                clientSocket, cmd, "No se pudo guardar la imagen.");
+            return;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            BorrarImagenSiExiste(nombreImagenGuardada);
+            Respuestas.EnviarError(
+                clientSocket, cmd, "No hay permiso para guardar la imagen.");
+            return;
+        }
     }
+
+    modelo.NombreImagen = nombreImagenGuardada;
+
+    ModeloVehiculo? creado = DbContext.Instance.AgregarModeloVehiculo(
+        modelo, sesion.NombreUsuario!);
+
+    if (creado == null)
+    {
+        BorrarImagenSiExiste(nombreImagenGuardada);
+        Respuestas.EnviarError(
+            clientSocket, cmd, "Ya existe un modelo con ese nombre.");
+        return;
+    }
+
+    Respuestas.EnviarOk(
+        clientSocket, cmd, Encoding.UTF8.GetBytes(creado.Serialize()));
+}
 
     // Sin payload. Respuesta: modelos serializados, uno por línea
     private static void ManejarListarVehiculos(Socket clientSocket, short cmd)

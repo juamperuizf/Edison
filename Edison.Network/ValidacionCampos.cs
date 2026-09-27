@@ -9,8 +9,9 @@ namespace Edison.Network
         public static bool EsCampoValido(string? valor)
         {
             return !string.IsNullOrWhiteSpace(valor)
-                && !valor.Contains(ProtocolConstants.SEPARATOR)
-                && !valor.Contains(ProtocolConstants.LINE_SEPARATOR);
+                   && !valor.Contains(ProtocolConstants.SEPARATOR)
+                   && !valor.Contains(ProtocolConstants.LINE_SEPARATOR)
+                   && !valor.Contains('\r');
         }
     }
 }
