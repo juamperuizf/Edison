@@ -103,6 +103,10 @@ public class ClientUI
             case "1":
                 BuscarVehiculos();
                 break;
+            
+            case "2":
+                ConsultarVehiculo();
+                break;
 
             case "3":
                 AltaVehiculo(usuario);
@@ -134,10 +138,6 @@ public class ClientUI
 
             case "10":
                 CerrarSesion();
-                break;
-
-            case "2":
-                Console.WriteLine("Opción aún no disponible.");
                 break;
 
             case "0":
@@ -763,6 +763,113 @@ public class ClientUI
                 $"{fecha} - {actividad.TipoActividad}: {actividad.Detalle}");
         }
     }
+    
+    private void ConsultarVehiculo()
+{
+    Console.WriteLine();
+    Console.WriteLine("--- Consultar vehículo ---");
+    Console.WriteLine("Escribí /volver para regresar al menú.");
+
+    List<ModeloVehiculo> vehiculos = _servicio.ListarVehiculos();
+
+    if (vehiculos.Count == 0)
+    {
+        Console.WriteLine("No hay vehículos registrados.");
+        return;
+    }
+
+    foreach (ModeloVehiculo vehiculo in vehiculos)
+    {
+        Console.WriteLine(vehiculo);
+    }
+
+    ModeloVehiculo elegido = ElegirVehiculo(
+        vehiculos, "ID del vehículo a consultar: ");
+
+    Console.WriteLine();
+    Console.WriteLine($"ID: {elegido.Id}");
+    Console.WriteLine($"Modelo: {elegido.NombreModelo}");
+    Console.WriteLine($"Descripción: {elegido.Descripcion}");
+    Console.WriteLine($"Precio: ${elegido.Precio:0.00}");
+    Console.WriteLine(
+        $"Entrega prometida: {elegido.FechaEntregaPrometida:dd/MM/yyyy}");
+    Console.WriteLine($"Stock inicial: {elegido.StockInicial}");
+    Console.WriteLine($"Disponibles: {elegido.UnidadesDisponibles}");
+    Console.WriteLine($"Reservadas: {elegido.UnidadesReservadas}");
+    Console.WriteLine($"Creado por: {elegido.CreadoPorUsuario}");
+
+    if (string.IsNullOrWhiteSpace(elegido.NombreImagen))
+    {
+        Console.WriteLine("Este vehículo no tiene imagen.");
+        return;
+    }
+
+    string respuesta = LeerEntrada("¿Descargar la imagen? (s/n): ");
+
+    if (!respuesta.Trim().Equals("s", StringComparison.OrdinalIgnoreCase))
+    {
+        return;
+    }
+
+    string entrada = LeerEntrada(
+        "Carpeta destino (Enter para la carpeta actual): ").Trim().Trim('"');
+
+    string carpeta;
+
+    try
+    {
+        carpeta = entrada.Length == 0
+            ? Environment.CurrentDirectory
+            : Path.GetFullPath(entrada);
+    }
+    catch (ArgumentException)
+    {
+        Console.WriteLine("La ruta de destino no es válida.");
+        return;
+    }
+    catch (NotSupportedException)
+    {
+        Console.WriteLine("La ruta de destino no es compatible.");
+        return;
+    }
+
+    if (!Directory.Exists(carpeta))
+    {
+        Console.WriteLine("La carpeta de destino no existe.");
+        return;
+    }
+
+    var descarga = _servicio.DescargarImagen(elegido.Id);
+    string extension = Path.GetExtension(descarga.NombreArchivo)
+        .ToLowerInvariant();
+
+    if (extension != ".jpg" &&
+        extension != ".jpeg" &&
+        extension != ".png")
+    {
+        Console.WriteLine("El servidor indicó una extensión de imagen no válida.");
+        return;
+    }
+
+    string nombreSalida =
+        $"vehiculo-{elegido.Id}-{Guid.NewGuid():N}{extension}";
+
+    string rutaSalida = Path.Combine(carpeta, nombreSalida);
+
+    try
+    {
+        File.WriteAllBytes(rutaSalida, descarga.Datos);
+        Console.WriteLine($"Imagen guardada en: {rutaSalida}");
+    }
+    catch (UnauthorizedAccessException)
+    {
+        Console.WriteLine("No tenés permiso para guardar en esa carpeta.");
+    }
+    catch (IOException ex)
+    {
+        Console.WriteLine($"No se pudo guardar la imagen: {ex.Message}");
+    }
+}
     
     private static decimal LeerPrecio()
     {
