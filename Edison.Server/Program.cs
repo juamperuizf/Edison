@@ -61,6 +61,16 @@ class Server
         try
         {
             serverSocket.Bind(localEndPoint);
+            
+            if (!LimpiarImagenesDelServidor())
+            {
+                Console.WriteLine(
+                    "No se pudieron limpiar las imágenes de la ejecución anterior. " +
+                    "El servidor no se inicia.");
+                serverSocket.Close();
+                return;
+            }
+            
             Console.WriteLine($"Servidor asociado a: {localEndPoint.Address}:{localEndPoint.Port}");
 
             serverSocket.Listen(10);
@@ -103,6 +113,8 @@ class Server
         Thread consolaThread = new Thread(() => EscucharApagado(serverSocket));
         consolaThread.IsBackground = true;
         consolaThread.Start();
+        
+        List<Thread> hilosClientes = new List<Thread>();
 
         while (_servidorActivo)
         {
@@ -113,7 +125,11 @@ class Server
 
                 if (RegistrarCliente(clientSocket))
                 {
-                    new Thread(() => HandleClient(clientSocket)).Start();
+                    hilosClientes.RemoveAll(hilo => !hilo.IsAlive);
+
+                    Thread hiloCliente = new Thread(() => HandleClient(clientSocket));
+                    hilosClientes.Add(hiloCliente);
+                    hiloCliente.Start();
                 }
                 else
                 {
@@ -129,6 +145,20 @@ class Server
             {
                 // Mismo caso: el socket ya fue liberado como parte del apagado controlado
             }
+        }
+
+        // No limpiamos mientras algún cliente todavía pueda estar guardando una imagen.
+        foreach (Thread hiloCliente in hilosClientes)
+        {
+            hiloCliente.Join();
+        }
+
+        timerThread.Join();
+
+        if (!LimpiarImagenesDelServidor())
+        {
+            Console.WriteLine(
+                "Advertencia: quedaron imágenes que no se pudieron borrar.");
         }
 
         Console.WriteLine("Servidor detenido.");
@@ -235,7 +265,7 @@ class Server
 
     public static void HandleClient(Socket clientSocket)
     {
-        Console.WriteLine($"Cliente conectado desde: {clientSocket.RemoteEndPoint}");
+        Console.WriteLine("Cliente conectado.");
         bool conectado = true;
 
         // Una sesión por conexión, confinada a este hilo (ver SesionCliente): muere con la conexión,
@@ -612,35 +642,90 @@ class Server
         }
 
         // Solo hay imagen anterior para borrar cuando se reemplazó por otra.
-        BorrarImagenSiExiste(nombreImagenAnterior);
+        if (!BorrarImagenSiExiste(nombreImagenAnterior))
+        {
+            Respuestas.EnviarError(
+                clientSocket,
+                cmd,
+                "El modelo se modificó, pero no se pudo borrar su imagen anterior.");
+            return;
+        }
+
         Respuestas.EnviarOk(clientSocket, cmd, Array.Empty<byte>());
     }
 
-private static void BorrarImagenSiExiste(string? nombreImagen)
-{
-    if (string.IsNullOrWhiteSpace(nombreImagen))
+    private static bool BorrarImagenSiExiste(string? nombreImagen)
     {
-        return;
-    }
+        if (string.IsNullOrWhiteSpace(nombreImagen))
+        {
+            return true;
+        }
 
-    string carpeta = Path.Combine(AppContext.BaseDirectory, "Imagenes");
-    string ruta = Path.Combine(carpeta, Path.GetFileName(nombreImagen));
+        string carpeta = Path.Combine(AppContext.BaseDirectory, "Imagenes");
+        string ruta = Path.Combine(carpeta, Path.GetFileName(nombreImagen));
 
-    try
-    {
-        File.Delete(ruta);
+        try
+        {
+            File.Delete(ruta);
+            return true;
+        }
+        catch (IOException ex)
+        {
+            Console.WriteLine(
+                $"No se pudo borrar la imagen '{nombreImagen}': {ex.Message}");
+            return false;
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            Console.WriteLine(
+                $"No hay permiso para borrar la imagen '{nombreImagen}': {ex.Message}");
+            return false;
+        }
     }
-    catch (IOException ex)
+    
+    private static bool LimpiarImagenesDelServidor()
     {
-        Console.WriteLine(
-            $"No se pudo borrar la imagen '{nombreImagen}': {ex.Message}");
+        string carpeta = Path.Combine(AppContext.BaseDirectory, "Imagenes");
+
+        if (!Directory.Exists(carpeta))
+        {
+            return true;
+        }
+
+        bool limpiezaCompleta = true;
+
+        try
+        {
+            foreach (string ruta in Directory.EnumerateFiles(carpeta))
+            {
+                string extension = Path.GetExtension(ruta).ToLowerInvariant();
+
+                if (extension != ".jpg" &&
+                    extension != ".jpeg" &&
+                    extension != ".png")
+                {
+                    continue;
+                }
+
+                if (!BorrarImagenSiExiste(Path.GetFileName(ruta)))
+                {
+                    limpiezaCompleta = false;
+                }
+            }
+        }
+        catch (IOException ex)
+        {
+            Console.WriteLine($"No se pudo recorrer la carpeta Imagenes: {ex.Message}");
+            return false;
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            Console.WriteLine($"Sin permiso para recorrer Imagenes: {ex.Message}");
+            return false;
+        }
+
+        return limpiezaCompleta;
     }
-    catch (UnauthorizedAccessException ex)
-    {
-        Console.WriteLine(
-            $"No hay permiso para borrar la imagen '{nombreImagen}': {ex.Message}");
-    }
-}
 
     // Payload: IdModelo. El usuario solicitante es el de la sesión, nunca viaja en el payload.
     private static void ManejarEliminarVehiculo(Socket clientSocket, short cmd, byte[] data, SesionCliente sesion)
@@ -657,20 +742,14 @@ private static void BorrarImagenSiExiste(string? nombreImagen)
             return;
         }
 
-        // Borrado físico de la imagen del disco (SR3): un fallo acá no debe tumbar el hilo del cliente
-        if (!string.IsNullOrWhiteSpace(nombreImagenBorrar))
+        //borra imagen y contempla si no se pudo borrar
+        if (!BorrarImagenSiExiste(nombreImagenBorrar))
         {
-            string carpetaImagenes = Path.Combine(AppContext.BaseDirectory, "Imagenes");
-            string rutaImagen = Path.Combine(carpetaImagenes, Path.GetFileName(nombreImagenBorrar));
-
-            try
-            {
-                File.Delete(rutaImagen);
-            }
-            catch (IOException ex)
-            {
-                Console.WriteLine($"No se pudo borrar la imagen '{nombreImagenBorrar}': {ex.Message}");
-            }
+            Respuestas.EnviarError(
+                clientSocket,
+                cmd,
+                "El modelo se eliminó, pero no se pudo borrar su imagen del servidor.");
+            return;
         }
 
         Respuestas.EnviarOk(clientSocket, cmd, Array.Empty<byte>());
