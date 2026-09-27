@@ -863,13 +863,33 @@ public class ClientUI
     }
     catch (UnauthorizedAccessException)
     {
+        BorrarDescargaParcial(rutaSalida);
         Console.WriteLine("No tenés permiso para guardar en esa carpeta.");
     }
     catch (IOException ex)
     {
+        BorrarDescargaParcial(rutaSalida);
         Console.WriteLine($"No se pudo guardar la imagen: {ex.Message}");
     }
 }
+    
+    private static void BorrarDescargaParcial(string ruta)
+    {
+        try
+        {
+            File.Delete(ruta);
+        }
+        catch (IOException ex)
+        {
+            Console.WriteLine(
+                $"No se pudo borrar la descarga incompleta: {ex.Message}");
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            Console.WriteLine(
+                $"Sin permiso para borrar la descarga incompleta: {ex.Message}");
+        }
+    }
     
     private static decimal LeerPrecio()
     {
