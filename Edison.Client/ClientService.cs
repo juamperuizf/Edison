@@ -317,4 +317,47 @@ public class ClientService
 
         return true;
     }
+    
+    // Devuelve el nombre actual del archivo y sus bytes.
+    public (string NombreArchivo, byte[] Datos) DescargarImagen(int idModelo)
+    {
+        byte[] pedido = Encoding.UTF8.GetBytes(
+            idModelo.ToString(CultureInfo.InvariantCulture));
+
+        Frame respuesta = EnviarSolicitud(
+            ProtocolConstants.CMD_DESCARGAR_IMAGEN,
+            pedido);
+
+        byte[] datos = respuesta.Data;
+
+        if (datos.Length < sizeof(int))
+        {
+            throw new InvalidDataException(
+                "Falta el largo del nombre de la imagen.");
+        }
+
+        int largoNombre = BitConverter.ToInt32(datos, 0);
+
+        if (largoNombre <= 0 || largoNombre > datos.Length - sizeof(int))
+        {
+            throw new InvalidDataException(
+                "El largo del nombre de la imagen no es válido.");
+        }
+
+        string nombreArchivo = Encoding.UTF8.GetString(
+            datos, sizeof(int), largoNombre);
+
+        int inicioImagen = sizeof(int) + largoNombre;
+        byte[] imagen = new byte[datos.Length - inicioImagen];
+
+        if (imagen.Length == 0)
+        {
+            throw new InvalidDataException(
+                "El servidor envió una imagen vacía.");
+        }
+
+        Array.Copy(datos, inicioImagen, imagen, 0, imagen.Length);
+
+        return (nombreArchivo, imagen);
+    }
 }
