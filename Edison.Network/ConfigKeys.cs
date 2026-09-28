@@ -1,0 +1,10 @@
+namespace Edison.Network;
+
+public class ConfigKeys
+{
+    public const string LocalIp = "LocalIp";
+    public const string LocalPort = "LocalPort";
+    public const string ServerIp = "ServerIp";
+    public const string ServerPort = "ServerPort";
+    public const string TiempoReservaSegundos = "TiempoReservaSegundos";
+}
