@@ -208,76 +208,91 @@ public class ClientUI
     string nombre = LeerEntrada("Nombre del modelo contiene: ").Trim();
 
     decimal? precioMaximo = null;
+    // El filtro queda resuelto con un precio válido o con Enter; en este
+    // último caso precioMaximo sigue en null y no se filtra por precio.
+    bool precioResuelto = false;
 
-    while (true)
+    while (!precioResuelto)
     {
         string texto = LeerEntrada(
             "Precio máximo, con punto decimal (ejemplo: 25000.50): ").Trim();
 
         if (texto.Length == 0)
         {
-            break;
+            precioResuelto = true;
         }
-
-        try
+        else
         {
-            decimal precio = decimal.Parse(
-                texto,
-                NumberStyles.AllowDecimalPoint,
-                CultureInfo.InvariantCulture);
-
-            if (precio > 0)
+            try
             {
-                precioMaximo = precio;
-                break;
+                decimal precio = decimal.Parse(
+                    texto,
+                    NumberStyles.AllowDecimalPoint,
+                    CultureInfo.InvariantCulture);
+
+                if (precio > 0)
+                {
+                    precioMaximo = precio;
+                    precioResuelto = true;
+                }
+            }
+            catch (FormatException)
+            {
+                // Se muestra el mismo mensaje para formato inválido y valor no positivo.
+            }
+            catch (OverflowException)
+            {
+                // Se vuelve a pedir un precio representable.
+            }
+
+            if (!precioResuelto)
+            {
+                Console.WriteLine("Ingresá un precio mayor que cero o Enter para omitir.");
             }
         }
-        catch (FormatException)
-        {
-            // Se muestra el mismo mensaje para formato inválido y valor no positivo.
-        }
-        catch (OverflowException)
-        {
-            // Se vuelve a pedir un precio representable.
-        }
-
-        Console.WriteLine("Ingresá un precio mayor que cero o Enter para omitir.");
     }
 
     int? unidadesMinimas = null;
+    // Igual que el precio: Enter deja unidadesMinimas en null y omite el filtro.
+    bool unidadesResueltas = false;
 
-    while (true)
+    while (!unidadesResueltas)
     {
         string texto = LeerEntrada("Unidades disponibles mínimas: ").Trim();
 
         if (texto.Length == 0)
         {
-            break;
+            unidadesResueltas = true;
         }
-
-        try
+        else
         {
-            int unidades = int.Parse(
-                texto,
-                NumberStyles.Integer,
-                CultureInfo.InvariantCulture);
-
-            if (unidades > 0)
+            try
             {
-                unidadesMinimas = unidades;
-                break;
+                int unidades = int.Parse(
+                    texto,
+                    NumberStyles.Integer,
+                    CultureInfo.InvariantCulture);
+
+                if (unidades > 0)
+                {
+                    unidadesMinimas = unidades;
+                    unidadesResueltas = true;
+                }
+            }
+            catch (FormatException)
+            {
+                // Se vuelve a pedir un número entero.
+            }
+            catch (OverflowException)
+            {
+                // Se vuelve a pedir un número representable.
+            }
+
+            if (!unidadesResueltas)
+            {
+                Console.WriteLine("Ingresá un entero mayor que cero o Enter para omitir.");
             }
         }
-        catch (FormatException)
-        {
-            // Se vuelve a pedir un número entero.
-        }
-        catch (OverflowException)
-        {
-            // Se vuelve a pedir un número representable.
-        }
-
-        Console.WriteLine("Ingresá un entero mayor que cero o Enter para omitir.");
     }
 
     List<ModeloVehiculo> todos = _servicio.ListarVehiculos();
@@ -373,20 +388,33 @@ public class ClientUI
     private static ModeloVehiculo ElegirVehiculo(
         List<ModeloVehiculo> vehiculos, string mensaje)
     {
-        while (true)
+        ModeloVehiculo? elegido = null;
+        bool vehiculoEncontrado = false;
+
+        while (!vehiculoEncontrado)
         {
             int id = LeerId(mensaje);
 
+            // Los IDs son únicos, así que recorrer la lista entera da el mismo
+            // resultado que cortar en la primera coincidencia.
             foreach (ModeloVehiculo vehiculo in vehiculos)
             {
                 if (vehiculo.Id == id)
                 {
-                    return vehiculo;
+                    elegido = vehiculo;
+                    vehiculoEncontrado = true;
                 }
             }
 
-            Console.WriteLine("Elegí un ID que aparezca en el listado.");
+            if (!vehiculoEncontrado)
+            {
+                Console.WriteLine("Elegí un ID que aparezca en el listado.");
+            }
         }
+
+        // El bucle solo termina con un vehículo asignado; el compilador no
+        // puede deducirlo a partir de la bandera.
+        return elegido!;
     }
     
     private void ReservarVehiculo()
@@ -893,24 +921,29 @@ public class ClientUI
     
     private static decimal LeerPrecio()
     {
-        while (true)
+        decimal precio = 0;
+        bool precioValido = false;
+
+        while (!precioValido)
         {
             string texto = LeerCampo(
                 "Precio, usando punto para decimales (ejemplo: 25000.50): ");
 
             try
             {
-                decimal precio = decimal.Parse(
+                precio = decimal.Parse(
                     texto,
                     NumberStyles.AllowDecimalPoint,
                     CultureInfo.InvariantCulture);
 
                 if (precio > 0)
                 {
-                    return precio;
+                    precioValido = true;
                 }
-
-                Console.WriteLine("El precio debe ser mayor que cero.");
+                else
+                {
+                    Console.WriteLine("El precio debe ser mayor que cero.");
+                }
             }
             catch (FormatException)
             {
@@ -922,23 +955,28 @@ public class ClientUI
                 Console.WriteLine("El precio ingresado es demasiado grande.");
             }
         }
+
+        return precio;
     }
 
     private static DateTime LeerFechaEntrega()
     {
-        while (true)
+        DateTime fecha = DateTime.MinValue;
+        bool fechaValida = false;
+
+        while (!fechaValida)
         {
             string texto = LeerCampo(
                 "Fecha de entrega prometida (dd/MM/yyyy): ");
 
             try
             {
-                DateTime fecha = DateTime.ParseExact(
+                fecha = DateTime.ParseExact(
                     texto,
                     "dd/MM/yyyy",
                     CultureInfo.InvariantCulture);
 
-                return fecha;
+                fechaValida = true;
             }
             catch (FormatException)
             {
@@ -946,24 +984,31 @@ public class ClientUI
                     "Ingresá una fecha válida, por ejemplo: 25/12/2026.");
             }
         }
+
+        return fecha;
     }
 
     private static int LeerStock()
     {
-        while (true)
+        int stock = 0;
+        bool stockValido = false;
+
+        while (!stockValido)
         {
             string texto = LeerCampo("Stock inicial: ");
 
             try
             {
-                int stock = int.Parse(texto);
+                stock = int.Parse(texto);
 
                 if (stock >= 0)
                 {
-                    return stock;
+                    stockValido = true;
                 }
-
-                Console.WriteLine("El stock no puede ser negativo.");
+                else
+                {
+                    Console.WriteLine("El stock no puede ser negativo.");
+                }
             }
             catch (FormatException)
             {
@@ -974,6 +1019,8 @@ public class ClientUI
                 Console.WriteLine("El stock ingresado es demasiado grande.");
             }
         }
+
+        return stock;
     }
 
     // Bucle con bandera en vez de while (true): termina cuando se ingresa un
@@ -1021,24 +1068,29 @@ public class ClientUI
 
     private static string LeerCampo(string mensaje)
     {
-        while (true)
+        string valor = string.Empty;
+        bool campoValido = false;
+
+        while (!campoValido)
         {
-            string valor = LeerEntrada(mensaje);
+            valor = LeerEntrada(mensaje);
 
             if (string.IsNullOrWhiteSpace(valor))
             {
                 Console.WriteLine("El campo no puede estar vacío.");
-                continue;
             }
-
-            if (valor.Contains('|'))
+            else if (valor.Contains('|'))
             {
+                // '|' es el separador de campos del protocolo.
                 Console.WriteLine("El campo no puede contener '|'.");
-                continue;
             }
-
-            return valor;
+            else
+            {
+                campoValido = true;
+            }
         }
+
+        return valor;
     }
     
 }
