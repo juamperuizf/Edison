@@ -199,148 +199,148 @@ public class ClientUI
         }
     }
     private void BuscarVehiculos()
-{
-    Console.WriteLine();
-    Console.WriteLine("--- Buscar vehículos disponibles ---");
-    Console.WriteLine("Escribí /volver en cualquier pregunta para regresar al menú.");
-    Console.WriteLine("Presioná Enter para omitir un filtro.");
-
-    string nombre = LeerEntrada("Nombre del modelo contiene: ").Trim();
-
-    decimal? precioMaximo = null;
-    // El filtro queda resuelto con un precio válido o con Enter; en este
-    // último caso precioMaximo sigue en null y no se filtra por precio.
-    bool precioResuelto = false;
-
-    while (!precioResuelto)
     {
-        string texto = LeerEntrada(
-            "Precio máximo, con punto decimal (ejemplo: 25000.50): ").Trim();
+        Console.WriteLine();
+        Console.WriteLine("--- Buscar vehículos disponibles ---");
+        Console.WriteLine("Escribí /volver en cualquier pregunta para regresar al menú.");
+        Console.WriteLine("Presioná Enter para omitir un filtro.");
 
-        if (texto.Length == 0)
+        string nombre = LeerEntrada("Nombre del modelo contiene: ").Trim();
+
+        decimal? precioMaximo = null;
+        // El filtro queda resuelto con un precio válido o con Enter; en este
+        // último caso precioMaximo sigue en null y no se filtra por precio.
+        bool precioResuelto = false;
+
+        while (!precioResuelto)
         {
-            precioResuelto = true;
-        }
-        else
-        {
-            try
+            string texto = LeerEntrada(
+                "Precio máximo, con punto decimal (ejemplo: 25000.50): ").Trim();
+
+            if (texto.Length == 0)
             {
-                decimal precio = decimal.Parse(
-                    texto,
-                    NumberStyles.AllowDecimalPoint,
-                    CultureInfo.InvariantCulture);
-
-                if (precio > 0)
+                precioResuelto = true;
+            }
+            else
+            {
+                try
                 {
-                    precioMaximo = precio;
-                    precioResuelto = true;
+                    decimal precio = decimal.Parse(
+                        texto,
+                        NumberStyles.AllowDecimalPoint,
+                        CultureInfo.InvariantCulture);
+
+                    if (precio > 0)
+                    {
+                        precioMaximo = precio;
+                        precioResuelto = true;
+                    }
+                }
+                catch (FormatException)
+                {
+                    // Se muestra el mismo mensaje para formato inválido y valor no positivo.
+                }
+                catch (OverflowException)
+                {
+                    // Se vuelve a pedir un precio representable.
+                }
+
+                if (!precioResuelto)
+                {
+                    Console.WriteLine("Ingresá un precio mayor que cero o Enter para omitir.");
                 }
             }
-            catch (FormatException)
-            {
-                // Se muestra el mismo mensaje para formato inválido y valor no positivo.
-            }
-            catch (OverflowException)
-            {
-                // Se vuelve a pedir un precio representable.
-            }
-
-            if (!precioResuelto)
-            {
-                Console.WriteLine("Ingresá un precio mayor que cero o Enter para omitir.");
-            }
         }
-    }
 
-    int? unidadesMinimas = null;
-    // Igual que el precio: Enter deja unidadesMinimas en null y omite el filtro.
-    bool unidadesResueltas = false;
+        int? unidadesMinimas = null;
+        // Igual que el precio: Enter deja unidadesMinimas en null y omite el filtro.
+        bool unidadesResueltas = false;
 
-    while (!unidadesResueltas)
-    {
-        string texto = LeerEntrada("Unidades disponibles mínimas: ").Trim();
-
-        if (texto.Length == 0)
+        while (!unidadesResueltas)
         {
-            unidadesResueltas = true;
-        }
-        else
-        {
-            try
+            string texto = LeerEntrada("Unidades disponibles mínimas: ").Trim();
+
+            if (texto.Length == 0)
             {
-                int unidades = int.Parse(
-                    texto,
-                    NumberStyles.Integer,
-                    CultureInfo.InvariantCulture);
-
-                if (unidades > 0)
+                unidadesResueltas = true;
+            }
+            else
+            {
+                try
                 {
-                    unidadesMinimas = unidades;
-                    unidadesResueltas = true;
+                    int unidades = int.Parse(
+                        texto,
+                        NumberStyles.Integer,
+                        CultureInfo.InvariantCulture);
+
+                    if (unidades > 0)
+                    {
+                        unidadesMinimas = unidades;
+                        unidadesResueltas = true;
+                    }
+                }
+                catch (FormatException)
+                {
+                    // Se vuelve a pedir un número entero.
+                }
+                catch (OverflowException)
+                {
+                    // Se vuelve a pedir un número representable.
+                }
+
+                if (!unidadesResueltas)
+                {
+                    Console.WriteLine("Ingresá un entero mayor que cero o Enter para omitir.");
                 }
             }
-            catch (FormatException)
+        }
+
+        List<ModeloVehiculo> todos = _servicio.ListarVehiculos();
+        List<ModeloVehiculo> encontrados = new List<ModeloVehiculo>();
+
+        foreach (ModeloVehiculo vehiculo in todos)
+        {
+            if (vehiculo.UnidadesDisponibles <= 0)
             {
-                // Se vuelve a pedir un número entero.
+                continue;
             }
-            catch (OverflowException)
+
+            if (nombre.Length > 0 &&
+                !vehiculo.NombreModelo.Contains(
+                    nombre, StringComparison.OrdinalIgnoreCase))
             {
-                // Se vuelve a pedir un número representable.
+                continue;
             }
 
-            if (!unidadesResueltas)
+            if (precioMaximo != null &&
+                vehiculo.Precio > precioMaximo.Value)
             {
-                Console.WriteLine("Ingresá un entero mayor que cero o Enter para omitir.");
+                continue;
             }
+
+            if (unidadesMinimas != null &&
+                vehiculo.UnidadesDisponibles < unidadesMinimas.Value)
+            {
+                continue;
+            }
+
+            encontrados.Add(vehiculo);
+        }
+
+        if (encontrados.Count == 0)
+        {
+            Console.WriteLine("No hay vehículos disponibles que cumplan esos filtros.");
+            return;
+        }
+
+        Console.WriteLine();
+        Console.WriteLine($"Resultados: {encontrados.Count}");
+
+        foreach (ModeloVehiculo vehiculo in encontrados)
+        {
+            Console.WriteLine(vehiculo);
         }
     }
-
-    List<ModeloVehiculo> todos = _servicio.ListarVehiculos();
-    List<ModeloVehiculo> encontrados = new List<ModeloVehiculo>();
-
-    foreach (ModeloVehiculo vehiculo in todos)
-    {
-        if (vehiculo.UnidadesDisponibles <= 0)
-        {
-            continue;
-        }
-
-        if (nombre.Length > 0 &&
-            !vehiculo.NombreModelo.Contains(
-                nombre, StringComparison.OrdinalIgnoreCase))
-        {
-            continue;
-        }
-
-        if (precioMaximo != null &&
-            vehiculo.Precio > precioMaximo.Value)
-        {
-            continue;
-        }
-
-        if (unidadesMinimas != null &&
-            vehiculo.UnidadesDisponibles < unidadesMinimas.Value)
-        {
-            continue;
-        }
-
-        encontrados.Add(vehiculo);
-    }
-
-    if (encontrados.Count == 0)
-    {
-        Console.WriteLine("No hay vehículos disponibles que cumplan esos filtros.");
-        return;
-    }
-
-    Console.WriteLine();
-    Console.WriteLine($"Resultados: {encontrados.Count}");
-
-    foreach (ModeloVehiculo vehiculo in encontrados)
-    {
-        Console.WriteLine(vehiculo);
-    }
-}
     
     private void EliminarVehiculo(string usuario)
     {
