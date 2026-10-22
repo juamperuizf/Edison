@@ -272,13 +272,22 @@ class Server
         // así que cerrar el cliente con la X no deja ninguna sesión colgada en el servidor.
         SesionCliente sesion = new SesionCliente();
 
+        // Un solo stream por conexión; ownsSocket: false porque el socket lo sigue cerrando el
+        // finally de abajo (y CerrarClientesConectados al apagar). Se crea dentro del try: si el
+        // servidor se apagó antes de que arranque este hilo, el constructor lanza sobre el socket
+        // ya cerrado y tiene que caer en los catch en vez de tirar abajo el proceso.
+        NetworkStream? stream = null;
+
         try
         {
             while (conectado)
             {
                 try
                 {
-                    Frame requestFrame = Frame.Receive(clientSocket);
+                    stream ??= new NetworkStream(clientSocket, ownsSocket: false);
+
+                    // Puente temporal: se reemplaza por await cuando el servidor pase a async.
+                    Frame requestFrame = Frame.ReceiveAsync(stream).GetAwaiter().GetResult();
                     ProcesarComando(clientSocket, requestFrame, sesion);
                 }
                 catch (SocketException ex)
@@ -309,6 +318,7 @@ class Server
         }
         finally
         {
+            stream?.Dispose();
             QuitarCliente(clientSocket);
             NetworkHelper.CerrarSocket(clientSocket);
         }

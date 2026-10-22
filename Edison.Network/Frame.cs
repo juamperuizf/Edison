@@ -2,6 +2,8 @@ using System;
 using System.Linq;
 using System.Net.Sockets;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Edison.Network
 {
@@ -19,7 +21,7 @@ namespace Edison.Network
         }
 
         // Empaqueta y envía la trama completa por la red en un solo envío
-        public void Send(Socket socket)
+        public async Task SendAsync(NetworkStream stream, CancellationToken cancellationToken = default)
         {
             if (Header != ProtocolConstants.REQ && Header != ProtocolConstants.RES)
             {
@@ -56,18 +58,18 @@ namespace Edison.Network
 
             Data.CopyTo(trama, offset);
 
-            var dataHelper = new NetworkDataHelper(socket);
-            dataHelper.Send(trama);
+            var dataHelper = new NetworkDataHelper(stream);
+            await dataHelper.SendAsync(trama, cancellationToken);
         }
 
         // Recibe y reconstruye la trama desde la red, validando el formato de caracteres
-        public static Frame Receive(Socket socket)
+        public static async Task<Frame> ReceiveAsync(NetworkStream stream, CancellationToken cancellationToken = default)
         {
-            var dataHelper = new NetworkDataHelper(socket);
+            var dataHelper = new NetworkDataHelper(stream);
 
             // Cada campo se valida apenas se lee: si el header ya es inválido, no tiene sentido
-            // (ni es seguro) quedar bloqueados esperando bytes de CMD/LARGO que quizás nunca lleguen.
-            byte[] headerBytes = dataHelper.Receive(ProtocolConstants.HEADER_SIZE);
+            // (ni es seguro) quedar esperando bytes de CMD/LARGO que quizás nunca lleguen.
+            byte[] headerBytes = await dataHelper.ReceiveAsync(ProtocolConstants.HEADER_SIZE, cancellationToken);
             string header = Encoding.UTF8.GetString(headerBytes);
 
             if (header != ProtocolConstants.REQ && header != ProtocolConstants.RES)
@@ -75,7 +77,7 @@ namespace Edison.Network
                 throw new ProtocolException($"Header de trama inválido: '{header}'.");
             }
 
-            byte[] cmdBytes = dataHelper.Receive(ProtocolConstants.CMD_SIZE);
+            byte[] cmdBytes = await dataHelper.ReceiveAsync(ProtocolConstants.CMD_SIZE, cancellationToken);
             string cmdTexto = Encoding.UTF8.GetString(cmdBytes);
 
             if (!EsSoloDigitos(cmdTexto, ProtocolConstants.CMD_SIZE))
@@ -83,7 +85,7 @@ namespace Edison.Network
                 throw new ProtocolException($"CMD de trama inválido: '{cmdTexto}'.");
             }
 
-            byte[] lengthBytes = dataHelper.Receive(ProtocolConstants.LENGTH_SIZE);
+            byte[] lengthBytes = await dataHelper.ReceiveAsync(ProtocolConstants.LENGTH_SIZE, cancellationToken);
             string largoTexto = Encoding.UTF8.GetString(lengthBytes);
 
             if (!EsSoloDigitos(largoTexto, ProtocolConstants.LENGTH_SIZE))
@@ -102,7 +104,7 @@ namespace Edison.Network
             byte[] dataBytes = new byte[0];
             if (dataLength > 0)
             {
-                dataBytes = dataHelper.Receive(dataLength);
+                dataBytes = await dataHelper.ReceiveAsync(dataLength, cancellationToken);
             }
 
             return new Frame(header, cmd, dataBytes);
