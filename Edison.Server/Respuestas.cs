@@ -20,7 +20,10 @@ internal static class Respuestas
         prefijo.CopyTo(cuerpo, 0);
         datos.CopyTo(cuerpo, prefijo.Length);
 
-        new Frame(ProtocolConstants.RES, cmd, cuerpo).Send(clientSocket);
+        // Puente temporal: se reemplaza por await cuando el servidor pase a async.
+        // ownsSocket: false para que cerrar el stream no cierre la conexión.
+        using NetworkStream stream = new NetworkStream(clientSocket, ownsSocket: false);
+        new Frame(ProtocolConstants.RES, cmd, cuerpo).SendAsync(stream).GetAwaiter().GetResult();
     }
 
     // DATOS de la respuesta: "ER|<mensaje>"
@@ -29,6 +32,8 @@ internal static class Respuestas
         byte[] cuerpo = Encoding.UTF8.GetBytes(
             ProtocolConstants.STATUS_ERROR + ProtocolConstants.SEPARATOR + mensaje);
 
-        new Frame(ProtocolConstants.RES, cmd, cuerpo).Send(clientSocket);
+        // Puente temporal: se reemplaza por await cuando el servidor pase a async.
+        using NetworkStream stream = new NetworkStream(clientSocket, ownsSocket: false);
+        new Frame(ProtocolConstants.RES, cmd, cuerpo).SendAsync(stream).GetAwaiter().GetResult();
     }
 }

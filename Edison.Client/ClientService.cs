@@ -10,11 +10,13 @@ namespace Edison.Client;
 
 public class ClientService
 {
-    private readonly Socket _socket;
+    // Un solo stream para toda la conexión. ownsSocket: false porque el socket lo sigue
+    // cerrando Program al salir.
+    private readonly NetworkStream _stream;
 
     public ClientService(Socket socket)
     {
-        _socket = socket;
+        _stream = new NetworkStream(socket, ownsSocket: false);
     }
 
     // Payload: usuario|contraseña
@@ -249,9 +251,10 @@ public class ClientService
             comando,
             datos);
 
-        solicitud.Send(_socket);
+        // Puente temporal: se reemplaza por await cuando el cliente pase a async.
+        solicitud.SendAsync(_stream).GetAwaiter().GetResult();
 
-        Frame respuesta = Frame.Receive(_socket);
+        Frame respuesta = Frame.ReceiveAsync(_stream).GetAwaiter().GetResult();
 
         if (respuesta.Header != ProtocolConstants.RES)
         {
