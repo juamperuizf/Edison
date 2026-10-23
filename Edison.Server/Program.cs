@@ -7,7 +7,6 @@ using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
-using System.Threading;
 using Edison.Network;
 using Edison.Network.Entities;
 using Edison.Server.Modulos;
