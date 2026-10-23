@@ -80,35 +80,15 @@ class Server
         using CancellationTokenSource apagado = new CancellationTokenSource();
         CancellationToken token = apagado.Token;
 
-        // Hilo de fondo que resuelve reservas Pendientes (CR5). Se despierta cada segundo para
-        // detectar con precisión de 1 s las reservas que ya cumplieron 'tiempoReservaSegundos'
-        // desde su FechaSolicitud, en vez de dormir todo ese tiempo de una vez.
+        // Tarea de fondo que resuelve reservas Pendientes (CR5). Llamar al método ya la pone en
+        // marcha: entre ciclos espera con Task.Delay, sin ocupar un hilo.
         TimeSpan tiempoResolucion = TimeSpan.FromSeconds(tiempoReservaSegundos);
+        Task tareaTimer = ProcesarReservasPeriodicamenteAsync(tiempoResolucion, token);
 
-        Thread timerThread = new Thread(() =>
-        {
-            while (!token.IsCancellationRequested)
-            {
-                try
-                {
-                    DbContext.Instance.ProcesarReservasPendientesAsync(tiempoResolucion)
-                        .GetAwaiter().GetResult();
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"Error procesando reservas pendientes: {ex.Message}");
-                }
-
-                Thread.Sleep(TIEMPO_ENTRE_CICLOS_MS);
-            }
-        });
-        timerThread.IsBackground = true;
-        timerThread.Start();
-
-        // Hilo de consola que permite un cierre controlado del servidor (SR4)
-        Thread consolaThread = new Thread(() => EscucharApagado(apagado));
-        consolaThread.IsBackground = true;
-        consolaThread.Start();
+        // Consola que permite un cierre controlado del servidor (SR4). Console.ReadLine bloquea y
+        // .NET no tiene lectura asincrónica real de consola, así que se ejecuta en el pool de hilos
+        // para no frenar el bucle de aceptación. Es el único Task.Run del servidor.
+        Task tareaConsola = Task.Run(() => EscucharApagado(apagado));
 
         // Una tarea por cliente. La lista la usa solo este bucle, así que no lleva lock; se
         // guardan las tareas para esperarlas antes de limpiar las imágenes al apagar.
@@ -142,8 +122,8 @@ class Server
 
         // No limpiamos mientras algún cliente todavía pueda estar guardando una imagen.
         await Task.WhenAll(tareasClientes);
-
-        timerThread.Join();
+        await tareaTimer;
+        await tareaConsola;
 
         if (!LimpiarImagenesDelServidor())
         {
@@ -183,6 +163,36 @@ class Server
         return numero;
     }
 
+    // Se despierta cada segundo para detectar con precisión de 1 s las reservas que ya cumplieron
+    // 'tiempoReservaSegundos' desde su FechaSolicitud, en vez de esperar todo ese tiempo de una vez.
+    private static async Task ProcesarReservasPeriodicamenteAsync(
+        TimeSpan tiempoResolucion, CancellationToken token)
+    {
+        bool ejecutando = true;
+
+        while (ejecutando)
+        {
+            try
+            {
+                await DbContext.Instance.ProcesarReservasPendientesAsync(tiempoResolucion);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Error procesando reservas pendientes: {ex.Message}");
+            }
+
+            try
+            {
+                await Task.Delay(TIEMPO_ENTRE_CICLOS_MS, token);
+            }
+            catch (OperationCanceledException)
+            {
+                // Apagado del servidor: no es un error, solo termina el bucle
+                ejecutando = false;
+            }
+        }
+    }
+
     // Espera un comando por consola para apagar el servidor de forma controlada (SR4). Con 'q'
     // cancela el token: eso corta la espera de conexiones, la espera del próximo pedido de cada
     // cliente y la del timer, sin tener que cerrar sockets a la fuerza para desbloquearlas.
@@ -197,7 +207,7 @@ class Server
 
             if (comando == null)
             {
-                // Consola cerrada (por ejemplo, entrada redirigida que llegó a su fin): este hilo
+                // Consola cerrada (por ejemplo, entrada redirigida que llegó a su fin): esta tarea
                 // no tiene más nada que escuchar, pero el servidor sigue corriendo.
                 escuchandoConsola = false;
             }

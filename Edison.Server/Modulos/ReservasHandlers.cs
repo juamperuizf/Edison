@@ -10,7 +10,7 @@ namespace Edison.Server.Modulos;
 internal static class ReservasHandlers
 {
     // Payload: IdModeloVehiculo. Respuesta: OK|<Reserva.Serialize()> con la reserva en estado Pendiente;
-    // la confirma o rechaza después el hilo de fondo del servidor.
+    // la confirma o rechaza después la tarea de fondo del servidor.
     public static async Task ManejarReservarAsync(NetworkStream stream, short cmd, byte[] data, SesionCliente sesion)
     {
         int idModelo = int.Parse(Encoding.UTF8.GetString(data), CultureInfo.InvariantCulture);
