@@ -411,118 +411,118 @@ class Server
     // Payload: [4 bytes largo de metadata][metadata = ModeloVehiculo.Serialize(), con Id=0 y
     // UnidadesDisponibles=UnidadesReservadas=0 como placeholders][bytes de la imagen]
     private static void ManejarAltaVehiculo(
-    Socket clientSocket,
-    short cmd,
-    byte[] data,
-    SesionCliente sesion)
-{
-    if (data.Length < sizeof(int))
+        Socket clientSocket,
+        short cmd,
+        byte[] data,
+        SesionCliente sesion)
     {
-        throw new FormatException("Falta el largo de la metadata.");
-    }
+        if (data.Length < sizeof(int))
+        {
+            throw new FormatException("Falta el largo de la metadata.");
+        }
 
-    int largoMetadata = BitConverter.ToInt32(data, 0);
+        int largoMetadata = BitConverter.ToInt32(data, 0);
 
-    if (largoMetadata < 0 || largoMetadata > data.Length - sizeof(int))
-    {
-        throw new FormatException("Largo de metadata inválido.");
-    }
+        if (largoMetadata < 0 || largoMetadata > data.Length - sizeof(int))
+        {
+            throw new FormatException("Largo de metadata inválido.");
+        }
 
-    string metadata = Encoding.UTF8.GetString(data, 4, largoMetadata);
-    byte[] imagenBytes = data.Skip(4 + largoMetadata).ToArray();
+        string metadata = Encoding.UTF8.GetString(data, 4, largoMetadata);
+        byte[] imagenBytes = data.Skip(4 + largoMetadata).ToArray();
 
-    ModeloVehiculo modelo = ModeloVehiculo.Deserialize(metadata);
-    modelo.NombreModelo = modelo.NombreModelo.Trim();
+        ModeloVehiculo modelo = ModeloVehiculo.Deserialize(metadata);
+        modelo.NombreModelo = modelo.NombreModelo.Trim();
 
-    if (!ValidacionCampos.EsCampoValido(modelo.NombreModelo) ||
-        !ValidacionCampos.EsCampoValido(modelo.Descripcion) ||
-        modelo.Precio <= 0 ||
-        modelo.StockInicial < 0)
-    {
-        Respuestas.EnviarError(
-            clientSocket, cmd, "Los datos del modelo no son válidos.");
-        return;
-    }
-
-    if (imagenBytes.Length == 0 &&
-        !string.IsNullOrWhiteSpace(modelo.NombreImagen))
-    {
-        Respuestas.EnviarError(
-            clientSocket, cmd, "Se indicó una imagen sin enviar su contenido.");
-        return;
-    }
-
-    if (imagenBytes.Length > 0 &&
-        string.IsNullOrWhiteSpace(modelo.NombreImagen))
-    {
-        Respuestas.EnviarError(
-            clientSocket, cmd, "Falta el nombre de la imagen enviada.");
-        return;
-    }
-
-    string nombreImagenGuardada = string.Empty;
-
-    if (imagenBytes.Length > 0)
-    {
-        string extension = Path.GetExtension(modelo.NombreImagen)
-            .ToLowerInvariant();
-
-        if (extension != ".jpg" &&
-            extension != ".jpeg" &&
-            extension != ".png")
+        if (!ValidacionCampos.EsCampoValido(modelo.NombreModelo) ||
+            !ValidacionCampos.EsCampoValido(modelo.Descripcion) ||
+            modelo.Precio <= 0 ||
+            modelo.StockInicial < 0)
         {
             Respuestas.EnviarError(
-                clientSocket, cmd, "La imagen debe ser JPG o PNG.");
+                clientSocket, cmd, "Los datos del modelo no son válidos.");
             return;
         }
 
-        // Usamos únicamente la extensión recibida.
-        // El nombre y la ruta del archivo los decide el servidor.
-        nombreImagenGuardada = Guid.NewGuid().ToString("N") + extension;
-
-        string carpetaImagenes = Path.Combine(
-            AppContext.BaseDirectory, "Imagenes");
-
-        try
+        if (imagenBytes.Length == 0 &&
+            !string.IsNullOrWhiteSpace(modelo.NombreImagen))
         {
-            Directory.CreateDirectory(carpetaImagenes);
-
-            File.WriteAllBytes(
-                Path.Combine(carpetaImagenes, nombreImagenGuardada),
-                imagenBytes);
+            Respuestas.EnviarError(
+                clientSocket, cmd, "Se indicó una imagen sin enviar su contenido.");
+            return;
         }
-        catch (IOException)
+
+        if (imagenBytes.Length > 0 &&
+            string.IsNullOrWhiteSpace(modelo.NombreImagen))
+        {
+            Respuestas.EnviarError(
+                clientSocket, cmd, "Falta el nombre de la imagen enviada.");
+            return;
+        }
+
+        string nombreImagenGuardada = string.Empty;
+
+        if (imagenBytes.Length > 0)
+        {
+            string extension = Path.GetExtension(modelo.NombreImagen)
+                .ToLowerInvariant();
+
+            if (extension != ".jpg" &&
+                extension != ".jpeg" &&
+                extension != ".png")
+            {
+                Respuestas.EnviarError(
+                    clientSocket, cmd, "La imagen debe ser JPG o PNG.");
+                return;
+            }
+
+            // Usamos únicamente la extensión recibida.
+            // El nombre y la ruta del archivo los decide el servidor.
+            nombreImagenGuardada = Guid.NewGuid().ToString("N") + extension;
+
+            string carpetaImagenes = Path.Combine(
+                AppContext.BaseDirectory, "Imagenes");
+
+            try
+            {
+                Directory.CreateDirectory(carpetaImagenes);
+
+                File.WriteAllBytes(
+                    Path.Combine(carpetaImagenes, nombreImagenGuardada),
+                    imagenBytes);
+            }
+            catch (IOException)
+            {
+                BorrarImagenSiExiste(nombreImagenGuardada);
+                Respuestas.EnviarError(
+                    clientSocket, cmd, "No se pudo guardar la imagen.");
+                return;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                BorrarImagenSiExiste(nombreImagenGuardada);
+                Respuestas.EnviarError(
+                    clientSocket, cmd, "No hay permiso para guardar la imagen.");
+                return;
+            }
+        }
+
+        modelo.NombreImagen = nombreImagenGuardada;
+
+        ModeloVehiculo? creado = DbContext.Instance.AgregarModeloVehiculoAsync(
+            modelo, sesion.NombreUsuario!).GetAwaiter().GetResult();
+
+        if (creado == null)
         {
             BorrarImagenSiExiste(nombreImagenGuardada);
             Respuestas.EnviarError(
-                clientSocket, cmd, "No se pudo guardar la imagen.");
+                clientSocket, cmd, "Ya existe un modelo con ese nombre.");
             return;
         }
-        catch (UnauthorizedAccessException)
-        {
-            BorrarImagenSiExiste(nombreImagenGuardada);
-            Respuestas.EnviarError(
-                clientSocket, cmd, "No hay permiso para guardar la imagen.");
-            return;
-        }
+
+        Respuestas.EnviarOk(
+            clientSocket, cmd, Encoding.UTF8.GetBytes(creado.Serialize()));
     }
-
-    modelo.NombreImagen = nombreImagenGuardada;
-
-    ModeloVehiculo? creado = DbContext.Instance.AgregarModeloVehiculoAsync(
-        modelo, sesion.NombreUsuario!).GetAwaiter().GetResult();
-
-    if (creado == null)
-    {
-        BorrarImagenSiExiste(nombreImagenGuardada);
-        Respuestas.EnviarError(
-            clientSocket, cmd, "Ya existe un modelo con ese nombre.");
-        return;
-    }
-
-    Respuestas.EnviarOk(
-        clientSocket, cmd, Encoding.UTF8.GetBytes(creado.Serialize()));
-}
 
     // Sin payload. Respuesta: modelos serializados, uno por línea
     private static void ManejarListarVehiculos(Socket clientSocket, short cmd)
@@ -777,97 +777,97 @@ class Server
     }
     
     private static void ManejarDescargarImagen(
-    Socket clientSocket, short cmd, byte[] data)
-{
-    int idModelo = int.Parse(
-        Encoding.UTF8.GetString(data),
-        CultureInfo.InvariantCulture);
-
-    string? nombreImagen = DbContext.Instance
-        .ObtenerNombreImagenDeModeloAsync(idModelo)
-        .GetAwaiter().GetResult();
-
-    if (nombreImagen == null)
+        Socket clientSocket, short cmd, byte[] data)
     {
-        Respuestas.EnviarError(
-            clientSocket, cmd, "El modelo de vehículo no existe.");
-        return;
-    }
+        int idModelo = int.Parse(
+            Encoding.UTF8.GetString(data),
+            CultureInfo.InvariantCulture);
 
-    if (string.IsNullOrWhiteSpace(nombreImagen))
-    {
-        Respuestas.EnviarError(
-            clientSocket, cmd, "Este vehículo no tiene imagen.");
-        return;
-    }
+        string? nombreImagen = DbContext.Instance
+            .ObtenerNombreImagenDeModeloAsync(idModelo)
+            .GetAwaiter().GetResult();
 
-    string nombreSeguro = Path.GetFileName(nombreImagen) ?? string.Empty;
-
-    if (nombreSeguro.Length == 0)
-    {
-        Respuestas.EnviarError(
-            clientSocket, cmd, "El nombre de la imagen no es válido.");
-        return;
-    }
-
-    string ruta = Path.Combine(
-        AppContext.BaseDirectory, "Imagenes", nombreSeguro);
-
-    try
-    {
-        FileInfo archivo = new FileInfo(ruta);
-
-        if (!archivo.Exists)
+        if (nombreImagen == null)
         {
             Respuestas.EnviarError(
-                clientSocket, cmd, "La imagen no está disponible en el servidor.");
+                clientSocket, cmd, "El modelo de vehículo no existe.");
             return;
         }
 
-        byte[] nombreBytes = Encoding.UTF8.GetBytes(nombreSeguro);
-
-        // Tres bytes corresponden al prefijo "OK|" de la respuesta.
-        int maximoImagen = ProtocolConstants.MAX_DATA_LENGTH
-            - 3 - sizeof(int) - nombreBytes.Length;
-
-        if (archivo.Length > maximoImagen)
+        if (string.IsNullOrWhiteSpace(nombreImagen))
         {
             Respuestas.EnviarError(
-                clientSocket, cmd, "La imagen supera el tamaño permitido.");
+                clientSocket, cmd, "Este vehículo no tiene imagen.");
             return;
         }
 
-        byte[] imagenBytes = File.ReadAllBytes(ruta);
+        string nombreSeguro = Path.GetFileName(nombreImagen) ?? string.Empty;
 
-        if (imagenBytes.Length > maximoImagen)
+        if (nombreSeguro.Length == 0)
         {
             Respuestas.EnviarError(
-                clientSocket, cmd, "La imagen supera el tamaño permitido.");
+                clientSocket, cmd, "El nombre de la imagen no es válido.");
             return;
         }
 
-        byte[] largoNombre = BitConverter.GetBytes(nombreBytes.Length);
-        byte[] respuesta = new byte[
-            largoNombre.Length + nombreBytes.Length + imagenBytes.Length];
+        string ruta = Path.Combine(
+            AppContext.BaseDirectory, "Imagenes", nombreSeguro);
 
-        largoNombre.CopyTo(respuesta, 0);
-        nombreBytes.CopyTo(respuesta, largoNombre.Length);
-        imagenBytes.CopyTo(
-            respuesta, largoNombre.Length + nombreBytes.Length);
+        try
+        {
+            FileInfo archivo = new FileInfo(ruta);
 
-        Respuestas.EnviarOk(clientSocket, cmd, respuesta);
+            if (!archivo.Exists)
+            {
+                Respuestas.EnviarError(
+                    clientSocket, cmd, "La imagen no está disponible en el servidor.");
+                return;
+            }
+
+            byte[] nombreBytes = Encoding.UTF8.GetBytes(nombreSeguro);
+
+            // Tres bytes corresponden al prefijo "OK|" de la respuesta.
+            int maximoImagen = ProtocolConstants.MAX_DATA_LENGTH
+                - 3 - sizeof(int) - nombreBytes.Length;
+
+            if (archivo.Length > maximoImagen)
+            {
+                Respuestas.EnviarError(
+                    clientSocket, cmd, "La imagen supera el tamaño permitido.");
+                return;
+            }
+
+            byte[] imagenBytes = File.ReadAllBytes(ruta);
+
+            if (imagenBytes.Length > maximoImagen)
+            {
+                Respuestas.EnviarError(
+                    clientSocket, cmd, "La imagen supera el tamaño permitido.");
+                return;
+            }
+
+            byte[] largoNombre = BitConverter.GetBytes(nombreBytes.Length);
+            byte[] respuesta = new byte[
+                largoNombre.Length + nombreBytes.Length + imagenBytes.Length];
+
+            largoNombre.CopyTo(respuesta, 0);
+            nombreBytes.CopyTo(respuesta, largoNombre.Length);
+            imagenBytes.CopyTo(
+                respuesta, largoNombre.Length + nombreBytes.Length);
+
+            Respuestas.EnviarOk(clientSocket, cmd, respuesta);
+        }
+        catch (IOException ex)
+        {
+            Console.WriteLine($"No se pudo leer la imagen: {ex.Message}");
+            Respuestas.EnviarError(
+                clientSocket, cmd, "No se pudo leer la imagen.");
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            Console.WriteLine($"Sin permiso para leer la imagen: {ex.Message}");
+            Respuestas.EnviarError(
+                clientSocket, cmd, "No se pudo leer la imagen.");
+        }
     }
-    catch (IOException ex)
-    {
-        Console.WriteLine($"No se pudo leer la imagen: {ex.Message}");
-        Respuestas.EnviarError(
-            clientSocket, cmd, "No se pudo leer la imagen.");
-    }
-    catch (UnauthorizedAccessException ex)
-    {
-        Console.WriteLine($"Sin permiso para leer la imagen: {ex.Message}");
-        Respuestas.EnviarError(
-            clientSocket, cmd, "No se pudo leer la imagen.");
-    }
-}
 }
