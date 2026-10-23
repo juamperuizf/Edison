@@ -1,0 +1,36 @@
+services:
+  servidor:
+    build:
+      context: .
+      dockerfile: Edison.Server/Dockerfile
+    environment:
+      ServerIp: 0.0.0.0
+      ServerPort: 8000
+      TiempoReservaSegundos: ${RESERVA_SEGUNDOS:-10}
+      ImagesPath: /data/imagenes
+      ComprobantesPath: /data/comprobantes
+      TZ: America/Montevideo
+    ports:
+      - "${HOST_SERVER_PORT:-8000}:8000"
+    volumes:
+      - ./data/imagenes:/data/imagenes
+      - ./data/comprobantes:/data/comprobantes
+
+  cliente:
+    profiles: [cliente]
+    build:
+      context: .
+      dockerfile: Edison.Client/Dockerfile
+    environment:
+      LocalIp: 0.0.0.0
+      LocalPort: 0
+      ServerIp: servidor
+      ServerPort: 8000
+      TZ: America/Montevideo
+    stdin_open: true
+    tty: true
+    depends_on:
+      - servidor
+    volumes:
+      - ./data/descargas:/data/descargas
+      - ./data/subidas:/data/subidas
