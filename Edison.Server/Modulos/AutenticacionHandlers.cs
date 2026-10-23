@@ -12,13 +12,13 @@ internal static class AutenticacionHandlers
     private const int CANTIDAD_CAMPOS_CREDENCIALES = 2;
 
     // Payload: NombreUsuario|Contrasena. Respuesta: OK|NombreUsuario (nunca se devuelve la contraseña)
-    public static void ManejarLogin(Socket clientSocket, short cmd, byte[] data, SesionCliente sesion)
+    public static async Task ManejarLoginAsync(NetworkStream stream, short cmd, byte[] data, SesionCliente sesion)
     {
         string[] partes = Encoding.UTF8.GetString(data).Split(ProtocolConstants.SEPARATOR);
 
         if (partes.Length != CANTIDAD_CAMPOS_CREDENCIALES)
         {
-            Respuestas.EnviarError(clientSocket, cmd,
+            await Respuestas.EnviarErrorAsync(stream, cmd,
                 "Formato de login inválido: se espera usuario y contraseña.");
             return;
         }
@@ -26,27 +26,26 @@ internal static class AutenticacionHandlers
         string nombreUsuario = partes[0];
         string contrasena = partes[1];
 
-        if (!DbContext.Instance.ValidarLoginAsync(nombreUsuario, contrasena)
-                .GetAwaiter().GetResult())
+        if (!await DbContext.Instance.ValidarLoginAsync(nombreUsuario, contrasena))
         {
             // Un login fallido no toca la sesión que la conexión pudiera tener abierta
-            Respuestas.EnviarError(clientSocket, cmd, "Usuario o contraseña incorrectos.");
+            await Respuestas.EnviarErrorAsync(stream, cmd, "Usuario o contraseña incorrectos.");
             return;
         }
 
         // Si la conexión ya tenía sesión, un login correcto la reemplaza
         sesion.Iniciar(nombreUsuario);
-        Respuestas.EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(nombreUsuario));
+        await Respuestas.EnviarOkAsync(stream, cmd, Encoding.UTF8.GetBytes(nombreUsuario));
     }
 
     // Payload: NombreUsuario|Contrasena. Respuesta: OK
-    public static void ManejarRegistro(Socket clientSocket, short cmd, byte[] data, SesionCliente sesion)
+    public static async Task ManejarRegistroAsync(NetworkStream stream, short cmd, byte[] data, SesionCliente sesion)
     {
         string[] partes = Encoding.UTF8.GetString(data).Split(ProtocolConstants.SEPARATOR);
 
         if (partes.Length != CANTIDAD_CAMPOS_CREDENCIALES)
         {
-            Respuestas.EnviarError(clientSocket, cmd,
+            await Respuestas.EnviarErrorAsync(stream, cmd,
                 $"Formato de registro inválido: se espera usuario y contraseña, sin '{ProtocolConstants.SEPARATOR}'.");
             return;
         }
@@ -58,33 +57,32 @@ internal static class AutenticacionHandlers
         // rompería el formato de todo lo que después se serialice con ese nombre (historial, reservas...)
         if (!ValidacionCampos.EsCampoValido(nombreUsuario))
         {
-            Respuestas.EnviarError(clientSocket, cmd,
+            await Respuestas.EnviarErrorAsync(stream, cmd,
                 $"Nombre de usuario inválido: no puede estar vacío ni contener '{ProtocolConstants.SEPARATOR}' ni saltos de línea.");
             return;
         }
 
         if (!ValidacionCampos.EsCampoValido(contrasena))
         {
-            Respuestas.EnviarError(clientSocket, cmd,
+            await Respuestas.EnviarErrorAsync(stream, cmd,
                 $"Contraseña inválida: no puede estar vacía ni contener '{ProtocolConstants.SEPARATOR}' ni saltos de línea.");
             return;
         }
 
-        if (DbContext.Instance.RegistrarUsuarioAsync(nombreUsuario, contrasena)
-                .GetAwaiter().GetResult())
+        if (await DbContext.Instance.RegistrarUsuarioAsync(nombreUsuario, contrasena))
         {
-            Respuestas.EnviarOk(clientSocket, cmd, Array.Empty<byte>());
+            await Respuestas.EnviarOkAsync(stream, cmd, Array.Empty<byte>());
         }
         else
         {
-            Respuestas.EnviarError(clientSocket, cmd, "El nombre de usuario ya existe.");
+            await Respuestas.EnviarErrorAsync(stream, cmd, "El nombre de usuario ya existe.");
         }
     }
 
     // Sin payload. Respuesta: OK. Program.cs ya exige sesión para llegar acá.
-    public static void ManejarLogout(Socket clientSocket, short cmd, byte[] data, SesionCliente sesion)
+    public static async Task ManejarLogoutAsync(NetworkStream stream, short cmd, byte[] data, SesionCliente sesion)
     {
         sesion.Cerrar();
-        Respuestas.EnviarOk(clientSocket, cmd, Array.Empty<byte>());
+        await Respuestas.EnviarOkAsync(stream, cmd, Array.Empty<byte>());
     }
 }

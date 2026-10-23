@@ -9,7 +9,7 @@ namespace Edison.Server;
 internal static class Respuestas
 {
     // DATOS de la respuesta: "OK" si no hay payload, o "OK|<payload>" si lo hay
-    public static void EnviarOk(Socket clientSocket, short cmd, byte[] datos)
+    public static async Task EnviarOkAsync(NetworkStream stream, short cmd, byte[] datos)
     {
         byte[] prefijo = Encoding.UTF8.GetBytes(
             datos.Length == 0
@@ -20,20 +20,15 @@ internal static class Respuestas
         prefijo.CopyTo(cuerpo, 0);
         datos.CopyTo(cuerpo, prefijo.Length);
 
-        // Puente temporal: se reemplaza por await cuando el servidor pase a async.
-        // ownsSocket: false para que cerrar el stream no cierre la conexión.
-        using NetworkStream stream = new NetworkStream(clientSocket, ownsSocket: false);
-        new Frame(ProtocolConstants.RES, cmd, cuerpo).SendAsync(stream).GetAwaiter().GetResult();
+        await new Frame(ProtocolConstants.RES, cmd, cuerpo).SendAsync(stream);
     }
 
     // DATOS de la respuesta: "ER|<mensaje>"
-    public static void EnviarError(Socket clientSocket, short cmd, string mensaje)
+    public static async Task EnviarErrorAsync(NetworkStream stream, short cmd, string mensaje)
     {
         byte[] cuerpo = Encoding.UTF8.GetBytes(
             ProtocolConstants.STATUS_ERROR + ProtocolConstants.SEPARATOR + mensaje);
 
-        // Puente temporal: se reemplaza por await cuando el servidor pase a async.
-        using NetworkStream stream = new NetworkStream(clientSocket, ownsSocket: false);
-        new Frame(ProtocolConstants.RES, cmd, cuerpo).SendAsync(stream).GetAwaiter().GetResult();
+        await new Frame(ProtocolConstants.RES, cmd, cuerpo).SendAsync(stream);
     }
 }
