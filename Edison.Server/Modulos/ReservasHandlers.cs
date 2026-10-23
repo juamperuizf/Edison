@@ -10,52 +10,49 @@ namespace Edison.Server.Modulos;
 internal static class ReservasHandlers
 {
     // Payload: IdModeloVehiculo. Respuesta: OK|<Reserva.Serialize()> con la reserva en estado Pendiente;
-    // la confirma o rechaza después el hilo de fondo del servidor.
-    public static void ManejarReservar(Socket clientSocket, short cmd, byte[] data, SesionCliente sesion)
+    // la confirma o rechaza después la tarea de fondo del servidor.
+    public static async Task ManejarReservarAsync(NetworkStream stream, short cmd, byte[] data, SesionCliente sesion)
     {
         int idModelo = int.Parse(Encoding.UTF8.GetString(data), CultureInfo.InvariantCulture);
 
-        Resultado<Reserva> resultado = DbContext.Instance
-            .ReservarAsync(sesion.NombreUsuario!, idModelo)
-            .GetAwaiter().GetResult();
+        Resultado<Reserva> resultado = await DbContext.Instance
+            .ReservarAsync(sesion.NombreUsuario!, idModelo);
 
         if (resultado.Ok)
         {
-            Respuestas.EnviarOk(clientSocket, cmd,
+            await Respuestas.EnviarOkAsync(stream, cmd,
                 Encoding.UTF8.GetBytes(resultado.Valor!.Serialize()));
         }
         else
         {
-            Respuestas.EnviarError(clientSocket, cmd, resultado.Error);
+            await Respuestas.EnviarErrorAsync(stream, cmd, resultado.Error);
         }
     }
 
     // Payload: IdReserva. Respuesta: OK|<Reserva.Serialize()> ya en estado Cancelada, o ER|<motivo>.
     // Solo se pueden cancelar reservas propias: el usuario sale de la sesión.
-    public static void ManejarCancelarReserva(Socket clientSocket, short cmd, byte[] data, SesionCliente sesion)
+    public static async Task ManejarCancelarReservaAsync(NetworkStream stream, short cmd, byte[] data, SesionCliente sesion)
     {
         int idReserva = int.Parse(Encoding.UTF8.GetString(data), CultureInfo.InvariantCulture);
 
-        Resultado<Reserva> resultado = DbContext.Instance
-            .CancelarReservaAsync(sesion.NombreUsuario!, idReserva)
-            .GetAwaiter().GetResult();
+        Resultado<Reserva> resultado = await DbContext.Instance
+            .CancelarReservaAsync(sesion.NombreUsuario!, idReserva);
 
         if (resultado.Ok)
         {
-            Respuestas.EnviarOk(clientSocket, cmd,
+            await Respuestas.EnviarOkAsync(stream, cmd,
                 Encoding.UTF8.GetBytes(resultado.Valor!.Serialize()));
         }
         else
         {
-            Respuestas.EnviarError(clientSocket, cmd, resultado.Error);
+            await Respuestas.EnviarErrorAsync(stream, cmd, resultado.Error);
         }
     }
 
     // Sin payload. Respuesta: OK si el usuario no tiene reservas, u OK|<una Reserva.Serialize() por línea>
-    public static void ManejarMisReservas(Socket clientSocket, short cmd, SesionCliente sesion)
+    public static async Task ManejarMisReservasAsync(NetworkStream stream, short cmd, SesionCliente sesion)
     {
-        string reservas = DbContext.Instance.ObtenerReservasDeUsuarioAsync(sesion.NombreUsuario!)
-            .GetAwaiter().GetResult();
-        Respuestas.EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(reservas));
+        string reservas = await DbContext.Instance.ObtenerReservasDeUsuarioAsync(sesion.NombreUsuario!);
+        await Respuestas.EnviarOkAsync(stream, cmd, Encoding.UTF8.GetBytes(reservas));
     }
 }

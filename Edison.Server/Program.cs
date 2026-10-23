@@ -7,7 +7,6 @@ using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
-using System.Threading;
 using Edison.Network;
 using Edison.Network.Entities;
 using Edison.Server.Modulos;
@@ -21,18 +20,7 @@ class Server
     private const int TIEMPO_ENTRE_CICLOS_MS = 1000;
     private const int CANTIDAD_CAMPOS_MODIFICAR_VEHICULO = 6;
 
-    // Banderas de control de los bucles del servidor (SR4): permiten un cierre controlado
-    // en vez de bucles while (true) que solo terminan matando el proceso. volatile porque se
-    // escriben desde el hilo de consola y se leen desde el hilo principal y el del timer (S12).
-    private static volatile bool _servidorActivo = true;
-    private static volatile bool _ejecutandoTimer = true;
-
-    // Sockets de clientes actualmente conectados, para poder cerrarlos al apagar el servidor (S12).
-    // Protegidos por su propio lock, separado del semáforo de DbContext.
-    private static readonly object _clientesLock = new object();
-    private static readonly List<Socket> _clientesConectados = new List<Socket>();
-
-    static void Main(string[] args)
+    static async Task Main(string[] args)
     {
         IPEndPoint localEndPoint;
         int tiempoReservaSegundos;
@@ -54,26 +42,27 @@ class Server
             return;
         }
 
-        Socket serverSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        TcpListener listener = new TcpListener(localEndPoint);
 
         // Un puerto ocupado o una IP que no es de esta máquina son errores de configuración: se avisa
-        // qué revisar y se termina sin arrancar los hilos, en vez de caer con una excepción sin atrapar.
+        // qué revisar y se termina sin arrancar las tareas, en vez de caer con una excepción sin atrapar.
         try
         {
-            serverSocket.Bind(localEndPoint);
-            
+            // Start hace el Bind y el Listen. Las imágenes de la ejecución anterior se limpian
+            // recién después, para que un segundo servidor con el puerto ocupado no borre las
+            // imágenes del que ya está corriendo.
+            listener.Start(10);
+
             if (!LimpiarImagenesDelServidor())
             {
                 Console.WriteLine(
                     "No se pudieron limpiar las imágenes de la ejecución anterior. " +
                     "El servidor no se inicia.");
-                serverSocket.Close();
+                listener.Stop();
                 return;
             }
-            
-            Console.WriteLine($"Servidor asociado a: {localEndPoint.Address}:{localEndPoint.Port}");
 
-            serverSocket.Listen(10);
+            Console.WriteLine($"Servidor asociado a: {localEndPoint.Address}:{localEndPoint.Port}");
             Console.WriteLine($"Escuchando en puerto: {localEndPoint.Port}");
         }
         catch (SocketException ex)
@@ -81,80 +70,59 @@ class Server
             Console.WriteLine(
                 $"No se pudo escuchar en {localEndPoint.Address}:{localEndPoint.Port}: {ex.Message.TrimEnd('.')}. " +
                 $"Revisá {ConfigKeys.ServerIp} y {ConfigKeys.ServerPort} en el .config.");
-            serverSocket.Close();
+            listener.Stop();
             return;
         }
 
-        // Hilo de fondo que resuelve reservas Pendientes (CR5). Se despierta cada segundo para
-        // detectar con precisión de 1 s las reservas que ya cumplieron 'tiempoReservaSegundos'
-        // desde su FechaSolicitud, en vez de dormir todo ese tiempo de una vez.
+        // Reemplaza a las banderas de control de los bucles (SR4): 'q' en la consola lo cancela y
+        // el token corta la espera de conexiones, la de cada cliente y la del timer.
+        using CancellationTokenSource apagado = new CancellationTokenSource();
+        CancellationToken token = apagado.Token;
+
+        // Tarea de fondo que resuelve reservas Pendientes (CR5). Llamar al método ya la pone en
+        // marcha: entre ciclos espera con Task.Delay, sin ocupar un hilo.
         TimeSpan tiempoResolucion = TimeSpan.FromSeconds(tiempoReservaSegundos);
+        Task tareaTimer = ProcesarReservasPeriodicamenteAsync(tiempoResolucion, token);
 
-        Thread timerThread = new Thread(() =>
-        {
-            while (_ejecutandoTimer)
-            {
-                try
-                {
-                    DbContext.Instance.ProcesarReservasPendientesAsync(tiempoResolucion)
-                        .GetAwaiter().GetResult();
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"Error procesando reservas pendientes: {ex.Message}");
-                }
+        // Consola que permite un cierre controlado del servidor (SR4). Console.ReadLine bloquea y
+        // .NET no tiene lectura asincrónica real de consola, así que se ejecuta en el pool de hilos
+        // para no frenar el bucle de aceptación. Es el único Task.Run del servidor.
+        Task tareaConsola = Task.Run(() => EscucharApagado(apagado));
 
-                Thread.Sleep(TIEMPO_ENTRE_CICLOS_MS);
-            }
-        });
-        timerThread.IsBackground = true;
-        timerThread.Start();
+        // Una tarea por cliente. La lista la usa solo este bucle, así que no lleva lock; se
+        // guardan las tareas para esperarlas antes de limpiar las imágenes al apagar.
+        List<Task> tareasClientes = new List<Task>();
 
-        // Hilo de consola que permite un cierre controlado del servidor (SR4)
-        Thread consolaThread = new Thread(() => EscucharApagado(serverSocket));
-        consolaThread.IsBackground = true;
-        consolaThread.Start();
-        
-        List<Thread> hilosClientes = new List<Thread>();
-
-        while (_servidorActivo)
+        while (!token.IsCancellationRequested)
         {
             try
             {
-                // acción bloqueante, no va a hacer nada de acá abajo hasta que llegue conexión
-                Socket clientSocket = serverSocket.Accept();
+                TcpClient cliente = await listener.AcceptTcpClientAsync(token);
 
-                if (RegistrarCliente(clientSocket))
-                {
-                    hilosClientes.RemoveAll(hilo => !hilo.IsAlive);
+                tareasClientes.RemoveAll(t => t.IsCompleted);
 
-                    Thread hiloCliente = new Thread(() => HandleClient(clientSocket));
-                    hilosClientes.Add(hiloCliente);
-                    hiloCliente.Start();
-                }
-                else
-                {
-                    // El servidor ya empezó a apagarse justo cuando llegó esta conexión
-                    NetworkHelper.CerrarSocket(clientSocket);
-                }
+                // Llamar al método async ya pone en marcha la atención del cliente: avanza por su
+                // cuenta en cada await y el bucle sigue aceptando conexiones sin esperarla.
+                tareasClientes.Add(HandleClientAsync(cliente, token));
             }
-            catch (SocketException)
+            catch (OperationCanceledException)
             {
-                // El socket de escucha se cerró desde EscucharApagado para desbloquear el Accept()
+                // 'q' canceló el token mientras se esperaba una conexión: la condición del while
+                // termina el bucle.
             }
-            catch (ObjectDisposedException)
+            catch (SocketException ex)
             {
-                // Mismo caso: el socket ya fue liberado como parte del apagado controlado
+                // Falla al aceptar una conexión puntual: no es motivo para dejar de atender al resto.
+                Console.WriteLine($"No se pudo aceptar una conexión: {ex.Message}");
             }
         }
+
+        listener.Stop();
 
         // No limpiamos mientras algún cliente todavía pueda estar guardando una imagen.
-        foreach (Thread hiloCliente in hilosClientes)
-        {
-            hiloCliente.Join();
-        }
-
-        timerThread.Join();
+        await Task.WhenAll(tareasClientes);
+        await tareaTimer;
+        await tareaConsola;
 
         if (!LimpiarImagenesDelServidor())
         {
@@ -194,10 +162,40 @@ class Server
         return numero;
     }
 
-    // Espera un comando por consola para apagar el servidor de forma controlada (SR4):
-    // corta las banderas de los bucles, cierra el socket de escucha para desbloquear el Accept()
-    // y cierra los sockets de los clientes conectados para desbloquear sus Receive (S12).
-    private static void EscucharApagado(Socket serverSocket)
+    // Se despierta cada segundo para detectar con precisión de 1 s las reservas que ya cumplieron
+    // 'tiempoReservaSegundos' desde su FechaSolicitud, en vez de esperar todo ese tiempo de una vez.
+    private static async Task ProcesarReservasPeriodicamenteAsync(
+        TimeSpan tiempoResolucion, CancellationToken token)
+    {
+        bool ejecutando = true;
+
+        while (ejecutando)
+        {
+            try
+            {
+                await DbContext.Instance.ProcesarReservasPendientesAsync(tiempoResolucion);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Error procesando reservas pendientes: {ex.Message}");
+            }
+
+            try
+            {
+                await Task.Delay(TIEMPO_ENTRE_CICLOS_MS, token);
+            }
+            catch (OperationCanceledException)
+            {
+                // Apagado del servidor: no es un error, solo termina el bucle
+                ejecutando = false;
+            }
+        }
+    }
+
+    // Espera un comando por consola para apagar el servidor de forma controlada (SR4). Con 'q'
+    // cancela el token: eso corta la espera de conexiones, la espera del próximo pedido de cada
+    // cliente y la del timer, sin tener que cerrar sockets a la fuerza para desbloquearlas.
+    private static void EscucharApagado(CancellationTokenSource apagado)
     {
         Console.WriteLine("Escriba 'q' y presione Enter para apagar el servidor.");
         bool escuchandoConsola = true;
@@ -208,101 +206,53 @@ class Server
 
             if (comando == null)
             {
-                // Consola cerrada (por ejemplo, entrada redirigida que llegó a su fin): este hilo
+                // Consola cerrada (por ejemplo, entrada redirigida que llegó a su fin): esta tarea
                 // no tiene más nada que escuchar, pero el servidor sigue corriendo.
                 escuchandoConsola = false;
             }
             else if (comando.Trim().Equals("q", StringComparison.OrdinalIgnoreCase))
             {
                 escuchandoConsola = false;
-                _servidorActivo = false;
-                _ejecutandoTimer = false;
-                serverSocket.Close();
-                CerrarClientesConectados();
+                apagado.Cancel();
             }
         }
     }
 
-    // Agrega el socket a la lista de clientes conectados. Devuelve false (sin agregarlo) si el
-    // servidor ya empezó a apagarse, para que el llamador lo cierre sin llegar a atenderlo.
-    private static bool RegistrarCliente(Socket clientSocket)
-    {
-        lock (_clientesLock)
-        {
-            if (!_servidorActivo)
-            {
-                return false;
-            }
-
-            _clientesConectados.Add(clientSocket);
-            return true;
-        }
-    }
-
-    private static void QuitarCliente(Socket clientSocket)
-    {
-        lock (_clientesLock)
-        {
-            _clientesConectados.Remove(clientSocket);
-        }
-    }
-
-    // Copia la lista dentro del lock y cierra cada socket afuera: cerrar un socket puede tardar
-    // (Shutdown negocia con el otro extremo) y no hay razón para tener el lock tomado mientras tanto.
-    private static void CerrarClientesConectados()
-    {
-        List<Socket> clientes;
-
-        lock (_clientesLock)
-        {
-            clientes = new List<Socket>(_clientesConectados);
-        }
-
-        foreach (Socket cliente in clientes)
-        {
-            NetworkHelper.CerrarSocket(cliente);
-        }
-    }
-
-    public static void HandleClient(Socket clientSocket)
+    // Atiende a un cliente hasta que se desconecta o se apaga el servidor. Todas las excepciones
+    // se atrapan acá: la tarea siempre termina bien, así el Task.WhenAll del apagado no falla.
+    public static async Task HandleClientAsync(TcpClient cliente, CancellationToken token)
     {
         Console.WriteLine("Cliente conectado.");
         bool conectado = true;
 
-        // Una sesión por conexión, confinada a este hilo (ver SesionCliente): muere con la conexión,
-        // así que cerrar el cliente con la X no deja ninguna sesión colgada en el servidor.
+        // Una sesión por conexión, usada solo por esta tarea (ver SesionCliente): muere con la
+        // conexión, así que cerrar el cliente con la X no deja ninguna sesión colgada en el servidor.
         SesionCliente sesion = new SesionCliente();
-
-        // Un solo stream por conexión; ownsSocket: false porque el socket lo sigue cerrando el
-        // finally de abajo (y CerrarClientesConectados al apagar). Se crea dentro del try: si el
-        // servidor se apagó antes de que arranque este hilo, el constructor lanza sobre el socket
-        // ya cerrado y tiene que caer en los catch en vez de tirar abajo el proceso.
-        NetworkStream? stream = null;
 
         try
         {
+            // Un solo stream por conexión; es del TcpClient, así que lo cierra el finally de abajo.
+            NetworkStream stream = cliente.GetStream();
+
             while (conectado)
             {
                 try
                 {
-                    stream ??= new NetworkStream(clientSocket, ownsSocket: false);
-
-                    // Puente temporal: se reemplaza por await cuando el servidor pase a async.
-                    Frame requestFrame = Frame.ReceiveAsync(stream).GetAwaiter().GetResult();
-                    ProcesarComando(clientSocket, requestFrame, sesion);
+                    // El token se pasa solo a la espera del próximo pedido, no a los handlers: si
+                    // llega el apagado en medio de un pedido, ese pedido termina (por ejemplo, se
+                    // guarda la imagen y se responde) y la conexión recién se corta al esperar el
+                    // siguiente. Así ningún pedido queda a medias ni sin respuesta.
+                    Frame requestFrame = await Frame.ReceiveAsync(stream, token);
+                    await ProcesarComandoAsync(stream, requestFrame, sesion);
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    Console.WriteLine("Conexión cerrada por apagado del servidor.");
+                    conectado = false;
                 }
                 catch (SocketException ex)
                 {
-                    Console.WriteLine(_servidorActivo
-                        ? $"Cliente desconectado: {ex.Message}"
-                        : "Conexión cerrada por apagado del servidor.");
-                    conectado = false;
-                }
-                catch (ObjectDisposedException)
-                {
-                    Console.WriteLine(_servidorActivo
-                        ? "Error inesperado: el socket ya estaba liberado."
-                        : "Conexión cerrada por apagado del servidor.");
+                    Console.WriteLine($"Cliente desconectado: {ex.Message}");
                     conectado = false;
                 }
                 catch (ProtocolException ex)
@@ -317,15 +267,19 @@ class Server
                 }
             }
         }
+        catch (InvalidOperationException ex)
+        {
+            // GetStream falla si la conexión ya no está abierta cuando arranca la tarea
+            Console.WriteLine($"Frame inválido o error inesperado atendiendo al cliente: {ex.Message}");
+        }
         finally
         {
-            stream?.Dispose();
-            QuitarCliente(clientSocket);
-            NetworkHelper.CerrarSocket(clientSocket);
+            // Cierra también el stream
+            cliente.Close();
         }
     }
 
-    private static void ProcesarComando(Socket clientSocket, Frame requestFrame, SesionCliente sesion)
+    private static async Task ProcesarComandoAsync(NetworkStream stream, Frame requestFrame, SesionCliente sesion)
     {
         short cmd = requestFrame.Cmd;
 
@@ -335,208 +289,207 @@ class Server
             cmd != ProtocolConstants.CMD_REGISTRO_USUARIO &&
             !sesion.EstaAutenticada)
         {
-            Respuestas.EnviarError(clientSocket, cmd, "Debe iniciar sesión.");
+            await Respuestas.EnviarErrorAsync(stream, cmd, "Debe iniciar sesión.");
             return;
         }
 
         // Datos de negocio mal formados (campos faltantes, números o fechas inválidas) responden ER
         // y la conexión sigue abierta: la trama en sí es válida, solo el contenido no lo es.
         // SocketException y ProtocolException no se atrapan acá: siguen subiendo y cortan la
-        // conexión en HandleClient, igual que cualquier otra excepción no prevista, porque ahí no
+        // conexión en HandleClientAsync, igual que cualquier otra excepción no prevista, porque ahí no
         // sabemos en qué estado quedó el stream.
         try
         {
             switch (cmd)
             {
                 case ProtocolConstants.CMD_LOGIN:
-                    AutenticacionHandlers.ManejarLogin(clientSocket, cmd, requestFrame.Data, sesion);
+                    await AutenticacionHandlers.ManejarLoginAsync(stream, cmd, requestFrame.Data, sesion);
                     break;
 
                 case ProtocolConstants.CMD_REGISTRO_USUARIO:
-                    AutenticacionHandlers.ManejarRegistro(clientSocket, cmd, requestFrame.Data, sesion);
+                    await AutenticacionHandlers.ManejarRegistroAsync(stream, cmd, requestFrame.Data, sesion);
                     break;
 
                 case ProtocolConstants.CMD_LOGOUT:
-                    AutenticacionHandlers.ManejarLogout(clientSocket, cmd, requestFrame.Data, sesion);
+                    await AutenticacionHandlers.ManejarLogoutAsync(stream, cmd, requestFrame.Data, sesion);
                     break;
 
                 case ProtocolConstants.CMD_ALTA_VEHICULO:
-                    ManejarAltaVehiculo(clientSocket, cmd, requestFrame.Data, sesion);
+                    await ManejarAltaVehiculoAsync(stream, cmd, requestFrame.Data, sesion);
                     break;
 
                 case ProtocolConstants.CMD_LISTAR_VEHICULOS:
-                    ManejarListarVehiculos(clientSocket, cmd);
+                    await ManejarListarVehiculosAsync(stream, cmd);
                     break;
 
                 case ProtocolConstants.CMD_RESERVAR:
-                    ReservasHandlers.ManejarReservar(clientSocket, cmd, requestFrame.Data, sesion);
+                    await ReservasHandlers.ManejarReservarAsync(stream, cmd, requestFrame.Data, sesion);
                     break;
 
                 case ProtocolConstants.CMD_CANCELAR_RESERVA:
-                    ReservasHandlers.ManejarCancelarReserva(clientSocket, cmd, requestFrame.Data, sesion);
+                    await ReservasHandlers.ManejarCancelarReservaAsync(stream, cmd, requestFrame.Data, sesion);
                     break;
 
                 case ProtocolConstants.CMD_MIS_RESERVAS:
-                    ReservasHandlers.ManejarMisReservas(clientSocket, cmd, sesion);
+                    await ReservasHandlers.ManejarMisReservasAsync(stream, cmd, sesion);
                     break;
 
                 case ProtocolConstants.CMD_MODIFICAR_VEHICULO:
-                    ManejarModificarVehiculo(clientSocket, cmd, requestFrame.Data, sesion);
+                    await ManejarModificarVehiculoAsync(stream, cmd, requestFrame.Data, sesion);
                     break;
 
                 case ProtocolConstants.CMD_ELIMINAR_VEHICULO:
-                    ManejarEliminarVehiculo(clientSocket, cmd, requestFrame.Data, sesion);
+                    await ManejarEliminarVehiculoAsync(stream, cmd, requestFrame.Data, sesion);
                     break;
-                
+
                 case ProtocolConstants.CMD_HISTORIAL:
-                    ManejarHistorial(clientSocket, cmd, sesion);
+                    await ManejarHistorialAsync(stream, cmd, sesion);
                     break;
-                
+
                 case ProtocolConstants.CMD_DESCARGAR_IMAGEN:
-                    ManejarDescargarImagen(clientSocket, cmd, requestFrame.Data);
+                    await ManejarDescargarImagenAsync(stream, cmd, requestFrame.Data);
                     break;
 
                 default:
-                    Respuestas.EnviarError(clientSocket, cmd, "Comando no soportado.");
+                    await Respuestas.EnviarErrorAsync(stream, cmd, "Comando no soportado.");
                     break;
             }
         }
         catch (Exception ex) when (ex is FormatException or IndexOutOfRangeException or OverflowException or ArgumentException)
         {
             Console.WriteLine($"Datos inválidos en el pedido (cmd={cmd}): {ex.Message}");
-            Respuestas.EnviarError(clientSocket, cmd, "Datos inválidos en el pedido.");
+            await Respuestas.EnviarErrorAsync(stream, cmd, "Datos inválidos en el pedido.");
         }
     }
 
     // Payload: [4 bytes largo de metadata][metadata = ModeloVehiculo.Serialize(), con Id=0 y
     // UnidadesDisponibles=UnidadesReservadas=0 como placeholders][bytes de la imagen]
-    private static void ManejarAltaVehiculo(
-    Socket clientSocket,
-    short cmd,
-    byte[] data,
-    SesionCliente sesion)
-{
-    if (data.Length < sizeof(int))
+    private static async Task ManejarAltaVehiculoAsync(
+        NetworkStream stream,
+        short cmd,
+        byte[] data,
+        SesionCliente sesion)
     {
-        throw new FormatException("Falta el largo de la metadata.");
-    }
-
-    int largoMetadata = BitConverter.ToInt32(data, 0);
-
-    if (largoMetadata < 0 || largoMetadata > data.Length - sizeof(int))
-    {
-        throw new FormatException("Largo de metadata inválido.");
-    }
-
-    string metadata = Encoding.UTF8.GetString(data, 4, largoMetadata);
-    byte[] imagenBytes = data.Skip(4 + largoMetadata).ToArray();
-
-    ModeloVehiculo modelo = ModeloVehiculo.Deserialize(metadata);
-    modelo.NombreModelo = modelo.NombreModelo.Trim();
-
-    if (!ValidacionCampos.EsCampoValido(modelo.NombreModelo) ||
-        !ValidacionCampos.EsCampoValido(modelo.Descripcion) ||
-        modelo.Precio <= 0 ||
-        modelo.StockInicial < 0)
-    {
-        Respuestas.EnviarError(
-            clientSocket, cmd, "Los datos del modelo no son válidos.");
-        return;
-    }
-
-    if (imagenBytes.Length == 0 &&
-        !string.IsNullOrWhiteSpace(modelo.NombreImagen))
-    {
-        Respuestas.EnviarError(
-            clientSocket, cmd, "Se indicó una imagen sin enviar su contenido.");
-        return;
-    }
-
-    if (imagenBytes.Length > 0 &&
-        string.IsNullOrWhiteSpace(modelo.NombreImagen))
-    {
-        Respuestas.EnviarError(
-            clientSocket, cmd, "Falta el nombre de la imagen enviada.");
-        return;
-    }
-
-    string nombreImagenGuardada = string.Empty;
-
-    if (imagenBytes.Length > 0)
-    {
-        string extension = Path.GetExtension(modelo.NombreImagen)
-            .ToLowerInvariant();
-
-        if (extension != ".jpg" &&
-            extension != ".jpeg" &&
-            extension != ".png")
+        if (data.Length < sizeof(int))
         {
-            Respuestas.EnviarError(
-                clientSocket, cmd, "La imagen debe ser JPG o PNG.");
+            throw new FormatException("Falta el largo de la metadata.");
+        }
+
+        int largoMetadata = BitConverter.ToInt32(data, 0);
+
+        if (largoMetadata < 0 || largoMetadata > data.Length - sizeof(int))
+        {
+            throw new FormatException("Largo de metadata inválido.");
+        }
+
+        string metadata = Encoding.UTF8.GetString(data, 4, largoMetadata);
+        byte[] imagenBytes = data.Skip(4 + largoMetadata).ToArray();
+
+        ModeloVehiculo modelo = ModeloVehiculo.Deserialize(metadata);
+        modelo.NombreModelo = modelo.NombreModelo.Trim();
+
+        if (!ValidacionCampos.EsCampoValido(modelo.NombreModelo) ||
+            !ValidacionCampos.EsCampoValido(modelo.Descripcion) ||
+            modelo.Precio <= 0 ||
+            modelo.StockInicial < 0)
+        {
+            await Respuestas.EnviarErrorAsync(
+                stream, cmd, "Los datos del modelo no son válidos.");
             return;
         }
 
-        // Usamos únicamente la extensión recibida.
-        // El nombre y la ruta del archivo los decide el servidor.
-        nombreImagenGuardada = Guid.NewGuid().ToString("N") + extension;
-
-        string carpetaImagenes = Path.Combine(
-            AppContext.BaseDirectory, "Imagenes");
-
-        try
+        if (imagenBytes.Length == 0 &&
+            !string.IsNullOrWhiteSpace(modelo.NombreImagen))
         {
-            Directory.CreateDirectory(carpetaImagenes);
-
-            File.WriteAllBytes(
-                Path.Combine(carpetaImagenes, nombreImagenGuardada),
-                imagenBytes);
+            await Respuestas.EnviarErrorAsync(
+                stream, cmd, "Se indicó una imagen sin enviar su contenido.");
+            return;
         }
-        catch (IOException)
+
+        if (imagenBytes.Length > 0 &&
+            string.IsNullOrWhiteSpace(modelo.NombreImagen))
+        {
+            await Respuestas.EnviarErrorAsync(
+                stream, cmd, "Falta el nombre de la imagen enviada.");
+            return;
+        }
+
+        string nombreImagenGuardada = string.Empty;
+
+        if (imagenBytes.Length > 0)
+        {
+            string extension = Path.GetExtension(modelo.NombreImagen)
+                .ToLowerInvariant();
+
+            if (extension != ".jpg" &&
+                extension != ".jpeg" &&
+                extension != ".png")
+            {
+                await Respuestas.EnviarErrorAsync(
+                    stream, cmd, "La imagen debe ser JPG o PNG.");
+                return;
+            }
+
+            // Usamos únicamente la extensión recibida.
+            // El nombre y la ruta del archivo los decide el servidor.
+            nombreImagenGuardada = Guid.NewGuid().ToString("N") + extension;
+
+            string carpetaImagenes = Path.Combine(
+                AppContext.BaseDirectory, "Imagenes");
+
+            try
+            {
+                Directory.CreateDirectory(carpetaImagenes);
+
+                await File.WriteAllBytesAsync(
+                    Path.Combine(carpetaImagenes, nombreImagenGuardada),
+                    imagenBytes);
+            }
+            catch (IOException)
+            {
+                BorrarImagenSiExiste(nombreImagenGuardada);
+                await Respuestas.EnviarErrorAsync(
+                    stream, cmd, "No se pudo guardar la imagen.");
+                return;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                BorrarImagenSiExiste(nombreImagenGuardada);
+                await Respuestas.EnviarErrorAsync(
+                    stream, cmd, "No hay permiso para guardar la imagen.");
+                return;
+            }
+        }
+
+        modelo.NombreImagen = nombreImagenGuardada;
+
+        ModeloVehiculo? creado = await DbContext.Instance.AgregarModeloVehiculoAsync(
+            modelo, sesion.NombreUsuario!);
+
+        if (creado == null)
         {
             BorrarImagenSiExiste(nombreImagenGuardada);
-            Respuestas.EnviarError(
-                clientSocket, cmd, "No se pudo guardar la imagen.");
+            await Respuestas.EnviarErrorAsync(
+                stream, cmd, "Ya existe un modelo con ese nombre.");
             return;
         }
-        catch (UnauthorizedAccessException)
-        {
-            BorrarImagenSiExiste(nombreImagenGuardada);
-            Respuestas.EnviarError(
-                clientSocket, cmd, "No hay permiso para guardar la imagen.");
-            return;
-        }
+
+        await Respuestas.EnviarOkAsync(
+            stream, cmd, Encoding.UTF8.GetBytes(creado.Serialize()));
     }
-
-    modelo.NombreImagen = nombreImagenGuardada;
-
-    ModeloVehiculo? creado = DbContext.Instance.AgregarModeloVehiculoAsync(
-        modelo, sesion.NombreUsuario!).GetAwaiter().GetResult();
-
-    if (creado == null)
-    {
-        BorrarImagenSiExiste(nombreImagenGuardada);
-        Respuestas.EnviarError(
-            clientSocket, cmd, "Ya existe un modelo con ese nombre.");
-        return;
-    }
-
-    Respuestas.EnviarOk(
-        clientSocket, cmd, Encoding.UTF8.GetBytes(creado.Serialize()));
-}
 
     // Sin payload. Respuesta: modelos serializados, uno por línea
-    private static void ManejarListarVehiculos(Socket clientSocket, short cmd)
+    private static async Task ManejarListarVehiculosAsync(NetworkStream stream, short cmd)
     {
-        string listado = DbContext.Instance.ObtenerListadoVehiculosAsync()
-            .GetAwaiter().GetResult();
-        Respuestas.EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(listado));
+        string listado = await DbContext.Instance.ObtenerListadoVehiculosAsync();
+        await Respuestas.EnviarOkAsync(stream, cmd, Encoding.UTF8.GetBytes(listado));
     }
     
     
     // El usuario solicitante es el de la sesión, nunca viaja en el payload.
     // Payload: [4 bytes largo metadata][Id|Descripcion|Precio|Fecha|Stock|NombreImagen][imagen]
-    private static void ManejarModificarVehiculo(
-        Socket clientSocket, short cmd, byte[] data, SesionCliente sesion)
+    private static async Task ManejarModificarVehiculoAsync(
+        NetworkStream stream, short cmd, byte[] data, SesionCliente sesion)
     {
         if (data.Length < 4)
         {
@@ -580,16 +533,16 @@ class Server
             throw new FormatException("Falta el nombre de la imagen enviada.");
         }
 
-        string? errorPrevio = DbContext.Instance.ObtenerErrorModificacionModeloVehiculoAsync(
+        string? errorPrevio = await DbContext.Instance.ObtenerErrorModificacionModeloVehiculoAsync(
             idModelo,
             descripcion,
             precio,
             nuevoStock,
-            sesion.NombreUsuario!).GetAwaiter().GetResult();
+            sesion.NombreUsuario!);
 
         if (errorPrevio != null)
         {
-            Respuestas.EnviarError(clientSocket, cmd, errorPrevio);
+            await Respuestas.EnviarErrorAsync(stream, cmd, errorPrevio);
             return;
         }
 
@@ -616,52 +569,52 @@ class Server
             try
             {
                 Directory.CreateDirectory(carpeta);
-                File.WriteAllBytes(ruta, imagenBytes);
+                await File.WriteAllBytesAsync(ruta, imagenBytes);
             }
             catch (IOException)
             {
                 BorrarImagenSiExiste(nombreImagenNueva);
-                Respuestas.EnviarError(
-                    clientSocket, cmd, "No se pudo guardar la nueva imagen.");
+                await Respuestas.EnviarErrorAsync(
+                    stream, cmd, "No se pudo guardar la nueva imagen.");
                 return;
             }
             catch (UnauthorizedAccessException)
             {
                 BorrarImagenSiExiste(nombreImagenNueva);
-                Respuestas.EnviarError(
-                    clientSocket, cmd, "No hay permiso para guardar la nueva imagen.");
+                await Respuestas.EnviarErrorAsync(
+                    stream, cmd, "No hay permiso para guardar la nueva imagen.");
                 return;
             }
         }
 
-        Resultado<string?> modificacion = DbContext.Instance.ModificarModeloVehiculoAsync(
+        Resultado<string?> modificacion = await DbContext.Instance.ModificarModeloVehiculoAsync(
             idModelo,
             descripcion,
             precio,
             fechaEntrega,
             nuevoStock,
             nombreImagenNueva,
-            sesion.NombreUsuario!).GetAwaiter().GetResult();
+            sesion.NombreUsuario!);
 
         if (!modificacion.Ok)
         {
             // La imagen se había preparado, pero el modelo no fue modificado.
             BorrarImagenSiExiste(nombreImagenNueva);
-            Respuestas.EnviarError(clientSocket, cmd, modificacion.Error);
+            await Respuestas.EnviarErrorAsync(stream, cmd, modificacion.Error);
             return;
         }
 
         // Solo hay imagen anterior para borrar cuando se reemplazó por otra.
         if (!BorrarImagenSiExiste(modificacion.Valor))
         {
-            Respuestas.EnviarError(
-                clientSocket,
+            await Respuestas.EnviarErrorAsync(
+                stream,
                 cmd,
                 "El modelo se modificó, pero no se pudo borrar su imagen anterior.");
             return;
         }
 
-        Respuestas.EnviarOk(clientSocket, cmd, Array.Empty<byte>());
+        await Respuestas.EnviarOkAsync(stream, cmd, Array.Empty<byte>());
     }
 
     private static bool BorrarImagenSiExiste(string? nombreImagen)
@@ -738,136 +691,134 @@ class Server
     }
 
     // Payload: IdModelo. El usuario solicitante es el de la sesión, nunca viaja en el payload.
-    private static void ManejarEliminarVehiculo(Socket clientSocket, short cmd, byte[] data, SesionCliente sesion)
+    private static async Task ManejarEliminarVehiculoAsync(NetworkStream stream, short cmd, byte[] data, SesionCliente sesion)
     {
         int idModelo = int.Parse(Encoding.UTF8.GetString(data), CultureInfo.InvariantCulture);
         string usuarioSolicitante = sesion.NombreUsuario!;
 
-        Resultado<string?> eliminacion = DbContext.Instance.EliminarModeloVehiculoAsync(
-            idModelo, usuarioSolicitante).GetAwaiter().GetResult();
+        Resultado<string?> eliminacion = await DbContext.Instance.EliminarModeloVehiculoAsync(
+            idModelo, usuarioSolicitante);
 
         if (!eliminacion.Ok)
         {
-            Respuestas.EnviarError(clientSocket, cmd, eliminacion.Error);
+            await Respuestas.EnviarErrorAsync(stream, cmd, eliminacion.Error);
             return;
         }
 
         //borra imagen y contempla si no se pudo borrar
         if (!BorrarImagenSiExiste(eliminacion.Valor))
         {
-            Respuestas.EnviarError(
-                clientSocket,
+            await Respuestas.EnviarErrorAsync(
+                stream,
                 cmd,
                 "El modelo se eliminó, pero no se pudo borrar su imagen del servidor.");
             return;
         }
 
-        Respuestas.EnviarOk(clientSocket, cmd, Array.Empty<byte>());
+        await Respuestas.EnviarOkAsync(stream, cmd, Array.Empty<byte>());
     }
     
-    private static void ManejarHistorial(
-        Socket clientSocket, short cmd, SesionCliente sesion)
+    private static async Task ManejarHistorialAsync(
+        NetworkStream stream, short cmd, SesionCliente sesion)
     {
-        string historial = DbContext.Instance
-            .ObtenerHistorialDeUsuarioAsync(sesion.NombreUsuario!)
-            .GetAwaiter().GetResult();
+        string historial = await DbContext.Instance
+            .ObtenerHistorialDeUsuarioAsync(sesion.NombreUsuario!);
 
-        Respuestas.EnviarOk(
-            clientSocket, cmd, Encoding.UTF8.GetBytes(historial));
+        await Respuestas.EnviarOkAsync(
+            stream, cmd, Encoding.UTF8.GetBytes(historial));
     }
     
-    private static void ManejarDescargarImagen(
-    Socket clientSocket, short cmd, byte[] data)
-{
-    int idModelo = int.Parse(
-        Encoding.UTF8.GetString(data),
-        CultureInfo.InvariantCulture);
-
-    string? nombreImagen = DbContext.Instance
-        .ObtenerNombreImagenDeModeloAsync(idModelo)
-        .GetAwaiter().GetResult();
-
-    if (nombreImagen == null)
+    private static async Task ManejarDescargarImagenAsync(
+        NetworkStream stream, short cmd, byte[] data)
     {
-        Respuestas.EnviarError(
-            clientSocket, cmd, "El modelo de vehículo no existe.");
-        return;
-    }
+        int idModelo = int.Parse(
+            Encoding.UTF8.GetString(data),
+            CultureInfo.InvariantCulture);
 
-    if (string.IsNullOrWhiteSpace(nombreImagen))
-    {
-        Respuestas.EnviarError(
-            clientSocket, cmd, "Este vehículo no tiene imagen.");
-        return;
-    }
+        string? nombreImagen = await DbContext.Instance
+            .ObtenerNombreImagenDeModeloAsync(idModelo);
 
-    string nombreSeguro = Path.GetFileName(nombreImagen) ?? string.Empty;
-
-    if (nombreSeguro.Length == 0)
-    {
-        Respuestas.EnviarError(
-            clientSocket, cmd, "El nombre de la imagen no es válido.");
-        return;
-    }
-
-    string ruta = Path.Combine(
-        AppContext.BaseDirectory, "Imagenes", nombreSeguro);
-
-    try
-    {
-        FileInfo archivo = new FileInfo(ruta);
-
-        if (!archivo.Exists)
+        if (nombreImagen == null)
         {
-            Respuestas.EnviarError(
-                clientSocket, cmd, "La imagen no está disponible en el servidor.");
+            await Respuestas.EnviarErrorAsync(
+                stream, cmd, "El modelo de vehículo no existe.");
             return;
         }
 
-        byte[] nombreBytes = Encoding.UTF8.GetBytes(nombreSeguro);
-
-        // Tres bytes corresponden al prefijo "OK|" de la respuesta.
-        int maximoImagen = ProtocolConstants.MAX_DATA_LENGTH
-            - 3 - sizeof(int) - nombreBytes.Length;
-
-        if (archivo.Length > maximoImagen)
+        if (string.IsNullOrWhiteSpace(nombreImagen))
         {
-            Respuestas.EnviarError(
-                clientSocket, cmd, "La imagen supera el tamaño permitido.");
+            await Respuestas.EnviarErrorAsync(
+                stream, cmd, "Este vehículo no tiene imagen.");
             return;
         }
 
-        byte[] imagenBytes = File.ReadAllBytes(ruta);
+        string nombreSeguro = Path.GetFileName(nombreImagen) ?? string.Empty;
 
-        if (imagenBytes.Length > maximoImagen)
+        if (nombreSeguro.Length == 0)
         {
-            Respuestas.EnviarError(
-                clientSocket, cmd, "La imagen supera el tamaño permitido.");
+            await Respuestas.EnviarErrorAsync(
+                stream, cmd, "El nombre de la imagen no es válido.");
             return;
         }
 
-        byte[] largoNombre = BitConverter.GetBytes(nombreBytes.Length);
-        byte[] respuesta = new byte[
-            largoNombre.Length + nombreBytes.Length + imagenBytes.Length];
+        string ruta = Path.Combine(
+            AppContext.BaseDirectory, "Imagenes", nombreSeguro);
 
-        largoNombre.CopyTo(respuesta, 0);
-        nombreBytes.CopyTo(respuesta, largoNombre.Length);
-        imagenBytes.CopyTo(
-            respuesta, largoNombre.Length + nombreBytes.Length);
+        try
+        {
+            FileInfo archivo = new FileInfo(ruta);
 
-        Respuestas.EnviarOk(clientSocket, cmd, respuesta);
+            if (!archivo.Exists)
+            {
+                await Respuestas.EnviarErrorAsync(
+                    stream, cmd, "La imagen no está disponible en el servidor.");
+                return;
+            }
+
+            byte[] nombreBytes = Encoding.UTF8.GetBytes(nombreSeguro);
+
+            // Tres bytes corresponden al prefijo "OK|" de la respuesta.
+            int maximoImagen = ProtocolConstants.MAX_DATA_LENGTH
+                - 3 - sizeof(int) - nombreBytes.Length;
+
+            if (archivo.Length > maximoImagen)
+            {
+                await Respuestas.EnviarErrorAsync(
+                    stream, cmd, "La imagen supera el tamaño permitido.");
+                return;
+            }
+
+            byte[] imagenBytes = await File.ReadAllBytesAsync(ruta);
+
+            if (imagenBytes.Length > maximoImagen)
+            {
+                await Respuestas.EnviarErrorAsync(
+                    stream, cmd, "La imagen supera el tamaño permitido.");
+                return;
+            }
+
+            byte[] largoNombre = BitConverter.GetBytes(nombreBytes.Length);
+            byte[] respuesta = new byte[
+                largoNombre.Length + nombreBytes.Length + imagenBytes.Length];
+
+            largoNombre.CopyTo(respuesta, 0);
+            nombreBytes.CopyTo(respuesta, largoNombre.Length);
+            imagenBytes.CopyTo(
+                respuesta, largoNombre.Length + nombreBytes.Length);
+
+            await Respuestas.EnviarOkAsync(stream, cmd, respuesta);
+        }
+        catch (IOException ex)
+        {
+            Console.WriteLine($"No se pudo leer la imagen: {ex.Message}");
+            await Respuestas.EnviarErrorAsync(
+                stream, cmd, "No se pudo leer la imagen.");
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            Console.WriteLine($"Sin permiso para leer la imagen: {ex.Message}");
+            await Respuestas.EnviarErrorAsync(
+                stream, cmd, "No se pudo leer la imagen.");
+        }
     }
-    catch (IOException ex)
-    {
-        Console.WriteLine($"No se pudo leer la imagen: {ex.Message}");
-        Respuestas.EnviarError(
-            clientSocket, cmd, "No se pudo leer la imagen.");
-    }
-    catch (UnauthorizedAccessException ex)
-    {
-        Console.WriteLine($"Sin permiso para leer la imagen: {ex.Message}");
-        Respuestas.EnviarError(
-            clientSocket, cmd, "No se pudo leer la imagen.");
-    }
-}
 }
