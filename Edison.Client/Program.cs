@@ -103,7 +103,7 @@ class Program
         {
             Console.WriteLine($"Error de comunicación: {ex.Message}");
         }
-        catch (OperationCanceledException ex)
+        catch (VolverAlMenuException ex)
         {
             Console.WriteLine(ex.Message);
         }

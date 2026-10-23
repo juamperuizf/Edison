@@ -38,7 +38,7 @@ public class ClientUI
             {
                 Console.WriteLine($"No se pudo completar: {ex.Message}");
             }
-            catch (OperationCanceledException)
+            catch (VolverAlMenuException)
             {
                 Console.WriteLine("Volviendo al menú.");
             }
@@ -1060,7 +1060,7 @@ public class ClientUI
         if (valor == null ||
             valor.Trim().Equals(COMANDO_VOLVER, StringComparison.OrdinalIgnoreCase))
         {
-            throw new OperationCanceledException();
+            throw new VolverAlMenuException();
         }
 
         return valor;
