@@ -7,4 +7,7 @@ public class ConfigKeys
     public const string ServerIp = "ServerIp";
     public const string ServerPort = "ServerPort";
     public const string TiempoReservaSegundos = "TiempoReservaSegundos";
+    public const string ImagesPath = "ImagesPath";
+    public const string ComprobantesPath = "ComprobantesPath";
+    public const string DbConnectionString = "DbConnectionString";
 }
