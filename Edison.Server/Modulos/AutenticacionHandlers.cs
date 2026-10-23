@@ -26,7 +26,8 @@ internal static class AutenticacionHandlers
         string nombreUsuario = partes[0];
         string contrasena = partes[1];
 
-        if (!DbContext.Instance.ValidarLogin(nombreUsuario, contrasena))
+        if (!DbContext.Instance.ValidarLoginAsync(nombreUsuario, contrasena)
+                .GetAwaiter().GetResult())
         {
             // Un login fallido no toca la sesión que la conexión pudiera tener abierta
             Respuestas.EnviarError(clientSocket, cmd, "Usuario o contraseña incorrectos.");
@@ -69,7 +70,8 @@ internal static class AutenticacionHandlers
             return;
         }
 
-        if (DbContext.Instance.RegistrarUsuario(nombreUsuario, contrasena))
+        if (DbContext.Instance.RegistrarUsuarioAsync(nombreUsuario, contrasena)
+                .GetAwaiter().GetResult())
         {
             Respuestas.EnviarOk(clientSocket, cmd, Array.Empty<byte>());
         }

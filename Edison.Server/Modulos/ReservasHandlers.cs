@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net.Sockets;
 using System.Text;
+using Edison.Network.Entities;
 
 namespace Edison.Server.Modulos;
 
@@ -14,17 +15,18 @@ internal static class ReservasHandlers
     {
         int idModelo = int.Parse(Encoding.UTF8.GetString(data), CultureInfo.InvariantCulture);
 
-        // Llega ya serializada desde DbContext, dentro del lock (ver DbContext.Reservar)
-        string? reservaSerializada =
-            DbContext.Instance.Reservar(sesion.NombreUsuario!, idModelo, out string mensajeError);
+        Resultado<Reserva> resultado = DbContext.Instance
+            .ReservarAsync(sesion.NombreUsuario!, idModelo)
+            .GetAwaiter().GetResult();
 
-        if (reservaSerializada != null)
+        if (resultado.Ok)
         {
-            Respuestas.EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(reservaSerializada));
+            Respuestas.EnviarOk(clientSocket, cmd,
+                Encoding.UTF8.GetBytes(resultado.Valor!.Serialize()));
         }
         else
         {
-            Respuestas.EnviarError(clientSocket, cmd, mensajeError);
+            Respuestas.EnviarError(clientSocket, cmd, resultado.Error);
         }
     }
 
@@ -34,23 +36,26 @@ internal static class ReservasHandlers
     {
         int idReserva = int.Parse(Encoding.UTF8.GetString(data), CultureInfo.InvariantCulture);
 
-        string? reservaSerializada =
-            DbContext.Instance.CancelarReserva(sesion.NombreUsuario!, idReserva, out string mensajeError);
+        Resultado<Reserva> resultado = DbContext.Instance
+            .CancelarReservaAsync(sesion.NombreUsuario!, idReserva)
+            .GetAwaiter().GetResult();
 
-        if (reservaSerializada != null)
+        if (resultado.Ok)
         {
-            Respuestas.EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(reservaSerializada));
+            Respuestas.EnviarOk(clientSocket, cmd,
+                Encoding.UTF8.GetBytes(resultado.Valor!.Serialize()));
         }
         else
         {
-            Respuestas.EnviarError(clientSocket, cmd, mensajeError);
+            Respuestas.EnviarError(clientSocket, cmd, resultado.Error);
         }
     }
 
     // Sin payload. Respuesta: OK si el usuario no tiene reservas, u OK|<una Reserva.Serialize() por línea>
     public static void ManejarMisReservas(Socket clientSocket, short cmd, SesionCliente sesion)
     {
-        string reservas = DbContext.Instance.ObtenerReservasDeUsuario(sesion.NombreUsuario!);
+        string reservas = DbContext.Instance.ObtenerReservasDeUsuarioAsync(sesion.NombreUsuario!)
+            .GetAwaiter().GetResult();
         Respuestas.EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(reservas));
     }
 }

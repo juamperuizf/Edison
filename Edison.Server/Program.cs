@@ -28,7 +28,7 @@ class Server
     private static volatile bool _ejecutandoTimer = true;
 
     // Sockets de clientes actualmente conectados, para poder cerrarlos al apagar el servidor (S12).
-    // Protegidos por su propio lock, separado de _padlock (que es de DbContext).
+    // Protegidos por su propio lock, separado del semáforo de DbContext.
     private static readonly object _clientesLock = new object();
     private static readonly List<Socket> _clientesConectados = new List<Socket>();
 
@@ -96,7 +96,8 @@ class Server
             {
                 try
                 {
-                    DbContext.Instance.ProcesarReservasPendientes(tiempoResolucion);
+                    DbContext.Instance.ProcesarReservasPendientesAsync(tiempoResolucion)
+                        .GetAwaiter().GetResult();
                 }
                 catch (Exception ex)
                 {
@@ -508,8 +509,8 @@ class Server
 
     modelo.NombreImagen = nombreImagenGuardada;
 
-    ModeloVehiculo? creado = DbContext.Instance.AgregarModeloVehiculo(
-        modelo, sesion.NombreUsuario!);
+    ModeloVehiculo? creado = DbContext.Instance.AgregarModeloVehiculoAsync(
+        modelo, sesion.NombreUsuario!).GetAwaiter().GetResult();
 
     if (creado == null)
     {
@@ -526,7 +527,8 @@ class Server
     // Sin payload. Respuesta: modelos serializados, uno por línea
     private static void ManejarListarVehiculos(Socket clientSocket, short cmd)
     {
-        string listado = DbContext.Instance.ObtenerListadoVehiculos();
+        string listado = DbContext.Instance.ObtenerListadoVehiculosAsync()
+            .GetAwaiter().GetResult();
         Respuestas.EnviarOk(clientSocket, cmd, Encoding.UTF8.GetBytes(listado));
     }
     
@@ -578,12 +580,12 @@ class Server
             throw new FormatException("Falta el nombre de la imagen enviada.");
         }
 
-        string? errorPrevio = DbContext.Instance.ObtenerErrorModificacionModeloVehiculo(
+        string? errorPrevio = DbContext.Instance.ObtenerErrorModificacionModeloVehiculoAsync(
             idModelo,
             descripcion,
             precio,
             nuevoStock,
-            sesion.NombreUsuario!);
+            sesion.NombreUsuario!).GetAwaiter().GetResult();
 
         if (errorPrevio != null)
         {
@@ -632,27 +634,25 @@ class Server
             }
         }
 
-        bool exito = DbContext.Instance.ModificarModeloVehiculo(
+        Resultado<string?> modificacion = DbContext.Instance.ModificarModeloVehiculoAsync(
             idModelo,
             descripcion,
             precio,
             fechaEntrega,
             nuevoStock,
             nombreImagenNueva,
-            sesion.NombreUsuario!,
-            out string mensajeError,
-            out string? nombreImagenAnterior);
+            sesion.NombreUsuario!).GetAwaiter().GetResult();
 
-        if (!exito)
+        if (!modificacion.Ok)
         {
             // La imagen se había preparado, pero el modelo no fue modificado.
             BorrarImagenSiExiste(nombreImagenNueva);
-            Respuestas.EnviarError(clientSocket, cmd, mensajeError);
+            Respuestas.EnviarError(clientSocket, cmd, modificacion.Error);
             return;
         }
 
         // Solo hay imagen anterior para borrar cuando se reemplazó por otra.
-        if (!BorrarImagenSiExiste(nombreImagenAnterior))
+        if (!BorrarImagenSiExiste(modificacion.Valor))
         {
             Respuestas.EnviarError(
                 clientSocket,
@@ -743,17 +743,17 @@ class Server
         int idModelo = int.Parse(Encoding.UTF8.GetString(data), CultureInfo.InvariantCulture);
         string usuarioSolicitante = sesion.NombreUsuario!;
 
-        bool exito = DbContext.Instance.EliminarModeloVehiculo(
-            idModelo, usuarioSolicitante, out string mensajeError, out string? nombreImagenBorrar);
+        Resultado<string?> eliminacion = DbContext.Instance.EliminarModeloVehiculoAsync(
+            idModelo, usuarioSolicitante).GetAwaiter().GetResult();
 
-        if (!exito)
+        if (!eliminacion.Ok)
         {
-            Respuestas.EnviarError(clientSocket, cmd, mensajeError);
+            Respuestas.EnviarError(clientSocket, cmd, eliminacion.Error);
             return;
         }
 
         //borra imagen y contempla si no se pudo borrar
-        if (!BorrarImagenSiExiste(nombreImagenBorrar))
+        if (!BorrarImagenSiExiste(eliminacion.Valor))
         {
             Respuestas.EnviarError(
                 clientSocket,
@@ -769,7 +769,8 @@ class Server
         Socket clientSocket, short cmd, SesionCliente sesion)
     {
         string historial = DbContext.Instance
-            .ObtenerHistorialDeUsuario(sesion.NombreUsuario!);
+            .ObtenerHistorialDeUsuarioAsync(sesion.NombreUsuario!)
+            .GetAwaiter().GetResult();
 
         Respuestas.EnviarOk(
             clientSocket, cmd, Encoding.UTF8.GetBytes(historial));
@@ -783,7 +784,8 @@ class Server
         CultureInfo.InvariantCulture);
 
     string? nombreImagen = DbContext.Instance
-        .ObtenerNombreImagenDeModelo(idModelo);
+        .ObtenerNombreImagenDeModeloAsync(idModelo)
+        .GetAwaiter().GetResult();
 
     if (nombreImagen == null)
     {
