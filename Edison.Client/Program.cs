@@ -8,9 +8,9 @@ namespace Edison.Client;
 
 class Program
 {
-    static void Main(string[] args)
+    static async Task Main(string[] args)
     {
-        Socket? clientSocket = null;
+        TcpClient? tcpClient = null;
 
         try
         {
@@ -59,25 +59,23 @@ class Program
             IPEndPoint remoteEndPoint =
                 new IPEndPoint(remoteIp, remotePort);
 
-            clientSocket = new Socket(
-                AddressFamily.InterNetwork,
-                SocketType.Stream,
-                ProtocolType.Tcp);
-
-            clientSocket.Bind(localEndPoint);
+            // El constructor con el endpoint local hace el Bind a LocalIp:LocalPort,
+            // igual que antes con el Socket.
+            tcpClient = new TcpClient(localEndPoint);
 
             Console.WriteLine(
-                $"Cliente asociado a: {clientSocket.LocalEndPoint}");
+                $"Cliente asociado a: {tcpClient.Client.LocalEndPoint}");
 
-            clientSocket.Connect(remoteEndPoint);
+            await tcpClient.ConnectAsync(remoteEndPoint);
 
             Console.WriteLine(
                 $"Cliente conectado a: {remoteEndPoint}");
 
-            ClientService servicio = new ClientService(clientSocket);
+            // Un solo stream para toda la conexión; lo cierra el TcpClient al salir.
+            ClientService servicio = new ClientService(tcpClient.GetStream());
             ClientUI ui = new ClientUI(servicio);
 
-            ui.Ejecutar();
+            await ui.EjecutarAsync();
         }
         catch (ConfigurationErrorsException ex)
         {
@@ -113,9 +111,9 @@ class Program
         }
         finally
         {
-            if (clientSocket != null)
+            if (tcpClient != null)
             {
-                NetworkHelper.CerrarSocket(clientSocket);
+                tcpClient.Close();
             }
         }
 
