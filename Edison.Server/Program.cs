@@ -20,6 +20,8 @@ class Server
     private const int TIEMPO_ENTRE_CICLOS_MS = 1000;
     private const int CANTIDAD_CAMPOS_MODIFICAR_VEHICULO = 6;
 
+    private static string _carpetaImagenes = string.Empty;
+
     static async Task Main(string[] args)
     {
         IPEndPoint localEndPoint;
@@ -33,6 +35,7 @@ class Server
             int puerto = LeerEnteroConfig(ConfigKeys.ServerPort, PUERTO_MINIMO, IPEndPoint.MaxPort);
             tiempoReservaSegundos =
                 LeerEnteroConfig(ConfigKeys.TiempoReservaSegundos, TIEMPO_RESERVA_SEGUNDOS_MINIMO, int.MaxValue);
+            _carpetaImagenes = LeerRutaConfig(ConfigKeys.ImagesPath);
 
             localEndPoint = new IPEndPoint(ip, puerto);
         }
@@ -48,19 +51,7 @@ class Server
         // qué revisar y se termina sin arrancar las tareas, en vez de caer con una excepción sin atrapar.
         try
         {
-            // Start hace el Bind y el Listen. Las imágenes de la ejecución anterior se limpian
-            // recién después, para que un segundo servidor con el puerto ocupado no borre las
-            // imágenes del que ya está corriendo.
             listener.Start(10);
-
-            if (!LimpiarImagenesDelServidor())
-            {
-                Console.WriteLine(
-                    "No se pudieron limpiar las imágenes de la ejecución anterior. " +
-                    "El servidor no se inicia.");
-                listener.Stop();
-                return;
-            }
 
             Console.WriteLine($"Servidor asociado a: {localEndPoint.Address}:{localEndPoint.Port}");
             Console.WriteLine($"Escuchando en puerto: {localEndPoint.Port}");
@@ -69,7 +60,7 @@ class Server
         {
             Console.WriteLine(
                 $"No se pudo escuchar en {localEndPoint.Address}:{localEndPoint.Port}: {ex.Message.TrimEnd('.')}. " +
-                $"Revisá {ConfigKeys.ServerIp} y {ConfigKeys.ServerPort} en el .config.");
+                $"Revisá las variables {ConfigKeys.ServerIp} y {ConfigKeys.ServerPort}.");
             listener.Stop();
             return;
         }
@@ -89,8 +80,8 @@ class Server
         // para no frenar el bucle de aceptación. Es el único Task.Run del servidor.
         Task tareaConsola = Task.Run(() => EscucharApagado(apagado));
 
-        // Una tarea por cliente. La lista la usa solo este bucle, así que no lleva lock; se
-        // guardan las tareas para esperarlas antes de limpiar las imágenes al apagar.
+        // Una tarea por cliente. La lista la usa solo este bucle, así que no lleva lock;
+        // se guardan las tareas para esperarlas al apagar.
         List<Task> tareasClientes = new List<Task>();
 
         while (!token.IsCancellationRequested)
@@ -119,18 +110,31 @@ class Server
 
         listener.Stop();
 
-        // No limpiamos mientras algún cliente todavía pueda estar guardando una imagen.
+        // Esperamos a que terminen las tareas de clientes y de fondo.
         await Task.WhenAll(tareasClientes);
         await tareaTimer;
         await tareaConsola;
 
-        if (!LimpiarImagenesDelServidor())
-        {
-            Console.WriteLine(
-                "Advertencia: quedaron imágenes que no se pudieron borrar.");
-        }
-
         Console.WriteLine("Servidor detenido.");
+    }
+
+    private static string LeerRutaConfig(string clave)
+    {
+        string valor = SettingsManager.Read(clave);
+
+        try
+        {
+            string ruta = Path.IsPathRooted(valor)
+                ? valor
+                : Path.Combine(AppContext.BaseDirectory, valor);
+
+            return Path.GetFullPath(ruta);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+        {
+            throw new ConfigurationErrorsException(
+                $"'{clave}' no es una ruta válida (valor actual: '{valor}').", ex);
+        }
     }
 
     // TryParse en vez de Parse: así el mensaje dice qué clave está mal y con qué valor, en lugar
@@ -434,8 +438,7 @@ class Server
             // El nombre y la ruta del archivo los decide el servidor.
             nombreImagenGuardada = Guid.NewGuid().ToString("N") + extension;
 
-            string carpetaImagenes = Path.Combine(
-                AppContext.BaseDirectory, "Imagenes");
+            string carpetaImagenes = _carpetaImagenes;
 
             try
             {
@@ -563,7 +566,7 @@ class Server
             // El servidor elige el nombre: no usa una ruta enviada por el cliente.
             nombreImagenNueva = Guid.NewGuid().ToString("N") + extension;
 
-            string carpeta = Path.Combine(AppContext.BaseDirectory, "Imagenes");
+            string carpeta = _carpetaImagenes;
             string ruta = Path.Combine(carpeta, nombreImagenNueva);
 
             try
@@ -624,7 +627,7 @@ class Server
             return true;
         }
 
-        string carpeta = Path.Combine(AppContext.BaseDirectory, "Imagenes");
+        string carpeta = _carpetaImagenes;
         string ruta = Path.Combine(carpeta, Path.GetFileName(nombreImagen));
 
         try
@@ -646,50 +649,6 @@ class Server
         }
     }
     
-    private static bool LimpiarImagenesDelServidor()
-    {
-        string carpeta = Path.Combine(AppContext.BaseDirectory, "Imagenes");
-
-        if (!Directory.Exists(carpeta))
-        {
-            return true;
-        }
-
-        bool limpiezaCompleta = true;
-
-        try
-        {
-            foreach (string ruta in Directory.EnumerateFiles(carpeta))
-            {
-                string extension = Path.GetExtension(ruta).ToLowerInvariant();
-
-                if (extension != ".jpg" &&
-                    extension != ".jpeg" &&
-                    extension != ".png")
-                {
-                    continue;
-                }
-
-                if (!BorrarImagenSiExiste(Path.GetFileName(ruta)))
-                {
-                    limpiezaCompleta = false;
-                }
-            }
-        }
-        catch (IOException ex)
-        {
-            Console.WriteLine($"No se pudo recorrer la carpeta Imagenes: {ex.Message}");
-            return false;
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            Console.WriteLine($"Sin permiso para recorrer Imagenes: {ex.Message}");
-            return false;
-        }
-
-        return limpiezaCompleta;
-    }
-
     // Payload: IdModelo. El usuario solicitante es el de la sesión, nunca viaja en el payload.
     private static async Task ManejarEliminarVehiculoAsync(NetworkStream stream, short cmd, byte[] data, SesionCliente sesion)
     {
@@ -761,8 +720,7 @@ class Server
             return;
         }
 
-        string ruta = Path.Combine(
-            AppContext.BaseDirectory, "Imagenes", nombreSeguro);
+        string ruta = Path.Combine(_carpetaImagenes, nombreSeguro);
 
         try
         {

@@ -22,14 +22,21 @@ class Program
 
             string ipPorDefecto = SettingsManager.Read(ConfigKeys.ServerIp);
 
-            Console.Write($"IP del servidor (Enter para usar {ipPorDefecto}): ");
+            Console.Write($"IP o nombre del servidor (Enter para usar {ipPorDefecto}): ");
             string? ipIngresada = Console.ReadLine();
 
             string ipServidor = string.IsNullOrWhiteSpace(ipIngresada)
                 ? ipPorDefecto
                 : ipIngresada.Trim();
 
-            IPAddress remoteIp = IPAddress.Parse(ipServidor);
+            IPAddress? remoteIp = Dns.GetHostAddresses(ipServidor)
+                .FirstOrDefault(ip => ip.AddressFamily == AddressFamily.InterNetwork);
+
+            if (remoteIp == null)
+            {
+                throw new ConfigurationErrorsException(
+                    $"No se encontró una dirección IPv4 para '{ipServidor}'.");
+            }
             
             int remotePort =
                 int.Parse(SettingsManager.Read(ConfigKeys.ServerPort));
@@ -46,8 +53,7 @@ class Program
                     "ServerPort debe estar entre 1 y 65535.");
             }
 
-            if (localIp.AddressFamily != AddressFamily.InterNetwork ||
-                remoteIp.AddressFamily != AddressFamily.InterNetwork)
+            if (localIp.AddressFamily != AddressFamily.InterNetwork)
             {
                 throw new ConfigurationErrorsException(
                     "Las direcciones configuradas deben ser IPv4.");

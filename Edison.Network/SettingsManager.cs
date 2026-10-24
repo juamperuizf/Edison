@@ -6,7 +6,7 @@ public static class SettingsManager
 {
     private static string? Get(string clave)
     {
-        return ConfigurationManager.AppSettings[clave];
+        return Environment.GetEnvironmentVariable(clave);
     }
 
     public static string Read(string clave)
@@ -16,7 +16,7 @@ public static class SettingsManager
         if (string.IsNullOrEmpty(valor))
         {
             throw new ConfigurationErrorsException(
-                $"Falta la clave '{clave}' en App.config");
+                $"Falta la variable de entorno '{clave}'");
         }
 
         return valor;
