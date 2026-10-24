@@ -19,7 +19,9 @@ public class ClientUI
         _servicio = servicio;
     }
 
-    public void Ejecutar()
+    // Lo que espera a la red o al disco se hace con await. Console.ReadLine queda
+    // sincrónico porque .NET no tiene lectura asincrónica de consola.
+    public async Task EjecutarAsync()
     {
         while (!_salir)
         {
@@ -27,25 +29,25 @@ public class ClientUI
             {
                 if (_usuarioActual == null)
                 {
-                    MostrarMenuPublico();
+                    await MostrarMenuPublicoAsync();
                 }
                 else
                 {
-                    MostrarMenuAutenticado(_usuarioActual);
+                    await MostrarMenuAutenticadoAsync(_usuarioActual);
                 }
             }
             catch (InvalidOperationException ex)
             {
                 Console.WriteLine($"No se pudo completar: {ex.Message}");
             }
-            catch (OperationCanceledException)
+            catch (VolverAlMenuException)
             {
                 Console.WriteLine("Volviendo al menú.");
             }
         }
     }
 
-    private void MostrarMenuPublico()
+    private async Task MostrarMenuPublicoAsync()
     {
         Console.WriteLine();
         Console.WriteLine("--- EDISON ---");
@@ -59,11 +61,11 @@ public class ClientUI
         switch (opcion)
         {
             case "1":
-                Registrar();
+                await RegistrarAsync();
                 break;
 
             case "2":
-                IniciarSesion();
+                await IniciarSesionAsync();
                 break;
 
             case "0":
@@ -77,7 +79,7 @@ public class ClientUI
         }
     }
 
-    private void MostrarMenuAutenticado(string usuario)
+    private async Task MostrarMenuAutenticadoAsync(string usuario)
     {
         Console.WriteLine();
         Console.WriteLine($"--- Sesión de {usuario} ---");
@@ -101,43 +103,43 @@ public class ClientUI
         switch (opcion)
         {
             case "1":
-                BuscarVehiculos();
+                await BuscarVehiculosAsync();
                 break;
-            
+
             case "2":
-                ConsultarVehiculo();
+                await ConsultarVehiculoAsync();
                 break;
 
             case "3":
-                AltaVehiculo(usuario);
+                await AltaVehiculoAsync(usuario);
                 break;
-            
+
             case "4":
-                ModificarVehiculo(usuario);
+                await ModificarVehiculoAsync(usuario);
                 break;
 
             case "5":
-                EliminarVehiculo(usuario);
+                await EliminarVehiculoAsync(usuario);
                 break;
-            
+
             case "6":
-                ReservarVehiculo();
+                await ReservarVehiculoAsync();
                 break;
 
             case "7":
-                CancelarReserva();
+                await CancelarReservaAsync();
                 break;
 
             case "8":
-                MisReservas();
+                await MisReservasAsync();
                 break;
-            
+
             case "9":
-                MostrarHistorial();
+                await MostrarHistorialAsync();
                 break;
 
             case "10":
-                CerrarSesion();
+                await CerrarSesionAsync();
                 break;
 
             case "0":
@@ -151,7 +153,7 @@ public class ClientUI
         }
     }
 
-    private void Registrar()
+    private async Task RegistrarAsync()
     {
         Console.WriteLine();
         Console.WriteLine("--- Registro ---");
@@ -159,13 +161,13 @@ public class ClientUI
         string nombreUsuario = LeerCampo("Nombre de usuario: ");
         string contrasena = LeerCampo("Contraseña: ");
 
-        _servicio.Registrar(nombreUsuario, contrasena);
+        await _servicio.RegistrarAsync(nombreUsuario, contrasena);
 
         Console.WriteLine(
             "Usuario registrado correctamente. Ya podés iniciar sesión.");
     }
 
-    private void IniciarSesion()
+    private async Task IniciarSesionAsync()
     {
         Console.WriteLine();
         Console.WriteLine("--- Login ---");
@@ -173,19 +175,19 @@ public class ClientUI
         string nombreUsuario = LeerCampo("Nombre de usuario: ");
         string contrasena = LeerCampo("Contraseña: ");
 
-        _usuarioActual = _servicio.Login(nombreUsuario, contrasena);
+        _usuarioActual = await _servicio.LoginAsync(nombreUsuario, contrasena);
 
         Console.WriteLine($"Bienvenido, {_usuarioActual}.");
     }
 
-    private void CerrarSesion()
+    private async Task CerrarSesionAsync()
     {
         // Si el servidor responde ER se muestra el motivo, pero la sesión local se
         // limpia igual: quedarse "logueado" en el cliente sin poder cerrar sería peor.
         // SocketException no se atrapa: si se cayó la conexión tiene que seguir subiendo.
         try
         {
-            _servicio.Logout();
+            await _servicio.LogoutAsync();
         }
         catch (InvalidOperationException ex)
         {
@@ -198,141 +200,156 @@ public class ClientUI
             Console.WriteLine("Sesión cerrada.");
         }
     }
-    private void BuscarVehiculos()
-{
-    Console.WriteLine();
-    Console.WriteLine("--- Buscar vehículos disponibles ---");
-    Console.WriteLine("Escribí /volver en cualquier pregunta para regresar al menú.");
-    Console.WriteLine("Presioná Enter para omitir un filtro.");
-
-    string nombre = LeerEntrada("Nombre del modelo contiene: ").Trim();
-
-    decimal? precioMaximo = null;
-
-    while (true)
+    private async Task BuscarVehiculosAsync()
     {
-        string texto = LeerEntrada(
-            "Precio máximo, con punto decimal (ejemplo: 25000.50): ").Trim();
+        Console.WriteLine();
+        Console.WriteLine("--- Buscar vehículos disponibles ---");
+        Console.WriteLine("Escribí /volver en cualquier pregunta para regresar al menú.");
+        Console.WriteLine("Presioná Enter para omitir un filtro.");
 
-        if (texto.Length == 0)
+        string nombre = LeerEntrada("Nombre del modelo contiene: ").Trim();
+
+        decimal? precioMaximo = null;
+        // El filtro queda resuelto con un precio válido o con Enter; en este
+        // último caso precioMaximo sigue en null y no se filtra por precio.
+        bool precioResuelto = false;
+
+        while (!precioResuelto)
         {
-            break;
-        }
+            string texto = LeerEntrada(
+                "Precio máximo, con punto decimal (ejemplo: 25000.50): ").Trim();
 
-        try
-        {
-            decimal precio = decimal.Parse(
-                texto,
-                NumberStyles.AllowDecimalPoint,
-                CultureInfo.InvariantCulture);
-
-            if (precio > 0)
+            if (texto.Length == 0)
             {
-                precioMaximo = precio;
-                break;
+                precioResuelto = true;
+            }
+            else
+            {
+                try
+                {
+                    decimal precio = decimal.Parse(
+                        texto,
+                        NumberStyles.AllowDecimalPoint,
+                        CultureInfo.InvariantCulture);
+
+                    if (precio > 0)
+                    {
+                        precioMaximo = precio;
+                        precioResuelto = true;
+                    }
+                }
+                catch (FormatException)
+                {
+                    // Se muestra el mismo mensaje para formato inválido y valor no positivo.
+                }
+                catch (OverflowException)
+                {
+                    // Se vuelve a pedir un precio representable.
+                }
+
+                if (!precioResuelto)
+                {
+                    Console.WriteLine("Ingresá un precio mayor que cero o Enter para omitir.");
+                }
             }
         }
-        catch (FormatException)
+
+        int? unidadesMinimas = null;
+        // Igual que el precio: Enter deja unidadesMinimas en null y omite el filtro.
+        bool unidadesResueltas = false;
+
+        while (!unidadesResueltas)
         {
-            // Se muestra el mismo mensaje para formato inválido y valor no positivo.
-        }
-        catch (OverflowException)
-        {
-            // Se vuelve a pedir un precio representable.
-        }
+            string texto = LeerEntrada("Unidades disponibles mínimas: ").Trim();
 
-        Console.WriteLine("Ingresá un precio mayor que cero o Enter para omitir.");
-    }
-
-    int? unidadesMinimas = null;
-
-    while (true)
-    {
-        string texto = LeerEntrada("Unidades disponibles mínimas: ").Trim();
-
-        if (texto.Length == 0)
-        {
-            break;
-        }
-
-        try
-        {
-            int unidades = int.Parse(
-                texto,
-                NumberStyles.Integer,
-                CultureInfo.InvariantCulture);
-
-            if (unidades > 0)
+            if (texto.Length == 0)
             {
-                unidadesMinimas = unidades;
-                break;
+                unidadesResueltas = true;
+            }
+            else
+            {
+                try
+                {
+                    int unidades = int.Parse(
+                        texto,
+                        NumberStyles.Integer,
+                        CultureInfo.InvariantCulture);
+
+                    if (unidades > 0)
+                    {
+                        unidadesMinimas = unidades;
+                        unidadesResueltas = true;
+                    }
+                }
+                catch (FormatException)
+                {
+                    // Se vuelve a pedir un número entero.
+                }
+                catch (OverflowException)
+                {
+                    // Se vuelve a pedir un número representable.
+                }
+
+                if (!unidadesResueltas)
+                {
+                    Console.WriteLine("Ingresá un entero mayor que cero o Enter para omitir.");
+                }
             }
         }
-        catch (FormatException)
+
+        List<ModeloVehiculo> todos = await _servicio.ListarVehiculosAsync();
+        List<ModeloVehiculo> encontrados = new List<ModeloVehiculo>();
+
+        foreach (ModeloVehiculo vehiculo in todos)
         {
-            // Se vuelve a pedir un número entero.
-        }
-        catch (OverflowException)
-        {
-            // Se vuelve a pedir un número representable.
+            if (vehiculo.UnidadesDisponibles <= 0)
+            {
+                continue;
+            }
+
+            if (nombre.Length > 0 &&
+                !vehiculo.NombreModelo.Contains(
+                    nombre, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (precioMaximo != null &&
+                vehiculo.Precio > precioMaximo.Value)
+            {
+                continue;
+            }
+
+            if (unidadesMinimas != null &&
+                vehiculo.UnidadesDisponibles < unidadesMinimas.Value)
+            {
+                continue;
+            }
+
+            encontrados.Add(vehiculo);
         }
 
-        Console.WriteLine("Ingresá un entero mayor que cero o Enter para omitir.");
+        if (encontrados.Count == 0)
+        {
+            Console.WriteLine("No hay vehículos disponibles que cumplan esos filtros.");
+            return;
+        }
+
+        Console.WriteLine();
+        Console.WriteLine($"Resultados: {encontrados.Count}");
+
+        foreach (ModeloVehiculo vehiculo in encontrados)
+        {
+            Console.WriteLine(vehiculo);
+        }
     }
-
-    List<ModeloVehiculo> todos = _servicio.ListarVehiculos();
-    List<ModeloVehiculo> encontrados = new List<ModeloVehiculo>();
-
-    foreach (ModeloVehiculo vehiculo in todos)
-    {
-        if (vehiculo.UnidadesDisponibles <= 0)
-        {
-            continue;
-        }
-
-        if (nombre.Length > 0 &&
-            !vehiculo.NombreModelo.Contains(
-                nombre, StringComparison.OrdinalIgnoreCase))
-        {
-            continue;
-        }
-
-        if (precioMaximo != null &&
-            vehiculo.Precio > precioMaximo.Value)
-        {
-            continue;
-        }
-
-        if (unidadesMinimas != null &&
-            vehiculo.UnidadesDisponibles < unidadesMinimas.Value)
-        {
-            continue;
-        }
-
-        encontrados.Add(vehiculo);
-    }
-
-    if (encontrados.Count == 0)
-    {
-        Console.WriteLine("No hay vehículos disponibles que cumplan esos filtros.");
-        return;
-    }
-
-    Console.WriteLine();
-    Console.WriteLine($"Resultados: {encontrados.Count}");
-
-    foreach (ModeloVehiculo vehiculo in encontrados)
-    {
-        Console.WriteLine(vehiculo);
-    }
-}
     
-    private void EliminarVehiculo(string usuario)
+    private async Task EliminarVehiculoAsync(string usuario)
     {
         Console.WriteLine();
         Console.WriteLine("--- Eliminar vehículo ---");
 
-        List<ModeloVehiculo> todos = _servicio.ListarVehiculos();
+        List<ModeloVehiculo> todos = await _servicio.ListarVehiculosAsync();
         List<ModeloVehiculo> propios = new List<ModeloVehiculo>();
 
         foreach (ModeloVehiculo vehiculo in todos)
@@ -366,35 +383,48 @@ public class ClientUI
             return;
         }
 
-        _servicio.EliminarVehiculo(elegido.Id);
+        await _servicio.EliminarVehiculoAsync(elegido.Id);
         Console.WriteLine("Vehículo eliminado correctamente.");
     }
 
     private static ModeloVehiculo ElegirVehiculo(
         List<ModeloVehiculo> vehiculos, string mensaje)
     {
-        while (true)
+        ModeloVehiculo? elegido = null;
+        bool vehiculoEncontrado = false;
+
+        while (!vehiculoEncontrado)
         {
             int id = LeerId(mensaje);
 
+            // Los IDs son únicos, así que recorrer la lista entera da el mismo
+            // resultado que cortar en la primera coincidencia.
             foreach (ModeloVehiculo vehiculo in vehiculos)
             {
                 if (vehiculo.Id == id)
                 {
-                    return vehiculo;
+                    elegido = vehiculo;
+                    vehiculoEncontrado = true;
                 }
             }
 
-            Console.WriteLine("Elegí un ID que aparezca en el listado.");
+            if (!vehiculoEncontrado)
+            {
+                Console.WriteLine("Elegí un ID que aparezca en el listado.");
+            }
         }
+
+        // El bucle solo termina con un vehículo asignado; el compilador no
+        // puede deducirlo a partir de la bandera.
+        return elegido!;
     }
     
-    private void ReservarVehiculo()
+    private async Task ReservarVehiculoAsync()
     {
         Console.WriteLine();
         Console.WriteLine("--- Reservar vehículo ---");
-        
-        List<ModeloVehiculo> todos = _servicio.ListarVehiculos();
+
+        List<ModeloVehiculo> todos = await _servicio.ListarVehiculosAsync();
         List<ModeloVehiculo> disponibles = new List<ModeloVehiculo>();
 
         foreach (ModeloVehiculo vehiculo in todos)
@@ -431,17 +461,17 @@ public class ClientUI
             return;
         }
 
-        // Si el servidor responde ER, el InvalidOperationException lo muestra Ejecutar
-        Reserva reserva = _servicio.Reservar(elegido.Id);
+        // Si el servidor responde ER, el InvalidOperationException lo muestra EjecutarAsync
+        Reserva reserva = await _servicio.ReservarAsync(elegido.Id);
 
         Console.WriteLine(
             $"Reserva #{reserva.Id} del modelo {reserva.NombreModelo} creada: {reserva.Estado}. " +
             "Se procesa en unos segundos; consultá el estado en 'Mis reservas'.");
     }
 
-    private void MisReservas()
+    private async Task MisReservasAsync()
     {
-        List<Reserva> reservas = _servicio.MisReservas();
+        List<Reserva> reservas = await _servicio.MisReservasAsync();
 
         Console.WriteLine();
         Console.WriteLine("--- Mis reservas ---");
@@ -458,9 +488,9 @@ public class ClientUI
         }
     }
 
-    private void CancelarReserva()
+    private async Task CancelarReservaAsync()
     {
-        List<Reserva> reservas = _servicio.MisReservas();
+        List<Reserva> reservas = await _servicio.MisReservasAsync();
 
         // Solo se ofrecen las que el servidor permite cancelar
         List<Reserva> cancelables = reservas
@@ -484,8 +514,8 @@ public class ClientUI
 
         int idReserva = LeerId("ID de la reserva a cancelar (/volver para regresar): ");
 
-        // Si el servidor responde ER, el InvalidOperationException lo muestra Ejecutar
-        Reserva cancelada = _servicio.CancelarReserva(idReserva);
+        // Si el servidor responde ER, el InvalidOperationException lo muestra EjecutarAsync
+        Reserva cancelada = await _servicio.CancelarReservaAsync(idReserva);
 
         Console.WriteLine(
             $"Reserva #{cancelada.Id} del modelo {cancelada.NombreModelo} cancelada.");
@@ -503,7 +533,7 @@ public class ClientUI
                $"{reserva.Estado} - última actualización {actualizada}";
     }
 
-    private void AltaVehiculo(string usuario)
+    private async Task AltaVehiculoAsync(string usuario)
     {
         Console.WriteLine();
         Console.WriteLine("--- Alta de vehículo ---");
@@ -549,7 +579,7 @@ public class ClientUI
                     return;
                 }
 
-                imagen = File.ReadAllBytes(ruta);
+                imagen = await File.ReadAllBytesAsync(ruta);
 
                 if (imagen.Length == 0)
                 {
@@ -601,7 +631,7 @@ public class ClientUI
         };
 
         // Aca se envia 
-        ModeloVehiculo creado = _servicio.AltaVehiculo(modelo, imagen);
+        ModeloVehiculo creado = await _servicio.AltaVehiculoAsync(modelo, imagen);
 
         Console.WriteLine(
             $"Vehículo registrado correctamente. ID asignado: {creado.Id}");
@@ -609,13 +639,13 @@ public class ClientUI
         Console.WriteLine(creado);
     }
     
-    private void ModificarVehiculo(string usuario)
+    private async Task ModificarVehiculoAsync(string usuario)
 {
     Console.WriteLine();
     Console.WriteLine("--- Modificar vehículo ---");
     Console.WriteLine("Escribí /volver en cualquier pregunta para regresar al menú.");
 
-    List<ModeloVehiculo> todos = _servicio.ListarVehiculos();
+    List<ModeloVehiculo> todos = await _servicio.ListarVehiculosAsync();
     List<ModeloVehiculo> modificables = new List<ModeloVehiculo>();
 
     foreach (ModeloVehiculo vehiculo in todos)
@@ -684,7 +714,7 @@ public class ClientUI
                 return;
             }
 
-            imagenNueva = File.ReadAllBytes(ruta);
+            imagenNueva = await File.ReadAllBytesAsync(ruta);
 
             if (imagenNueva.Length == 0)
             {
@@ -729,7 +759,7 @@ public class ClientUI
         return;
     }
 
-    _servicio.ModificarVehiculo(
+    await _servicio.ModificarVehiculoAsync(
         elegido.Id,
         descripcion,
         precio,
@@ -741,9 +771,9 @@ public class ClientUI
     Console.WriteLine("Vehículo modificado correctamente.");
 }
 
-    private void MostrarHistorial()
+    private async Task MostrarHistorialAsync()
     {
-        List<ActividadHistorial> actividades = _servicio.MiHistorial();
+        List<ActividadHistorial> actividades = await _servicio.MiHistorialAsync();
 
         Console.WriteLine();
         Console.WriteLine("--- Mi historial ---");
@@ -764,13 +794,13 @@ public class ClientUI
         }
     }
     
-    private void ConsultarVehiculo()
+    private async Task ConsultarVehiculoAsync()
 {
     Console.WriteLine();
     Console.WriteLine("--- Consultar vehículo ---");
     Console.WriteLine("Escribí /volver para regresar al menú.");
 
-    List<ModeloVehiculo> vehiculos = _servicio.ListarVehiculos();
+    List<ModeloVehiculo> vehiculos = await _servicio.ListarVehiculosAsync();
 
     if (vehiculos.Count == 0)
     {
@@ -839,7 +869,7 @@ public class ClientUI
         return;
     }
 
-    var descarga = _servicio.DescargarImagen(elegido.Id);
+    var descarga = await _servicio.DescargarImagenAsync(elegido.Id);
     string extension = Path.GetExtension(descarga.NombreArchivo)
         .ToLowerInvariant();
 
@@ -858,7 +888,7 @@ public class ClientUI
 
     try
     {
-        File.WriteAllBytes(rutaSalida, descarga.Datos);
+        await File.WriteAllBytesAsync(rutaSalida, descarga.Datos);
         Console.WriteLine($"Imagen guardada en: {rutaSalida}");
     }
     catch (UnauthorizedAccessException)
@@ -893,24 +923,29 @@ public class ClientUI
     
     private static decimal LeerPrecio()
     {
-        while (true)
+        decimal precio = 0;
+        bool precioValido = false;
+
+        while (!precioValido)
         {
             string texto = LeerCampo(
                 "Precio, usando punto para decimales (ejemplo: 25000.50): ");
 
             try
             {
-                decimal precio = decimal.Parse(
+                precio = decimal.Parse(
                     texto,
                     NumberStyles.AllowDecimalPoint,
                     CultureInfo.InvariantCulture);
 
                 if (precio > 0)
                 {
-                    return precio;
+                    precioValido = true;
                 }
-
-                Console.WriteLine("El precio debe ser mayor que cero.");
+                else
+                {
+                    Console.WriteLine("El precio debe ser mayor que cero.");
+                }
             }
             catch (FormatException)
             {
@@ -922,23 +957,28 @@ public class ClientUI
                 Console.WriteLine("El precio ingresado es demasiado grande.");
             }
         }
+
+        return precio;
     }
 
     private static DateTime LeerFechaEntrega()
     {
-        while (true)
+        DateTime fecha = DateTime.MinValue;
+        bool fechaValida = false;
+
+        while (!fechaValida)
         {
             string texto = LeerCampo(
                 "Fecha de entrega prometida (dd/MM/yyyy): ");
 
             try
             {
-                DateTime fecha = DateTime.ParseExact(
+                fecha = DateTime.ParseExact(
                     texto,
                     "dd/MM/yyyy",
                     CultureInfo.InvariantCulture);
 
-                return fecha;
+                fechaValida = true;
             }
             catch (FormatException)
             {
@@ -946,24 +986,31 @@ public class ClientUI
                     "Ingresá una fecha válida, por ejemplo: 25/12/2026.");
             }
         }
+
+        return fecha;
     }
 
     private static int LeerStock()
     {
-        while (true)
+        int stock = 0;
+        bool stockValido = false;
+
+        while (!stockValido)
         {
             string texto = LeerCampo("Stock inicial: ");
 
             try
             {
-                int stock = int.Parse(texto);
+                stock = int.Parse(texto);
 
                 if (stock >= 0)
                 {
-                    return stock;
+                    stockValido = true;
                 }
-
-                Console.WriteLine("El stock no puede ser negativo.");
+                else
+                {
+                    Console.WriteLine("El stock no puede ser negativo.");
+                }
             }
             catch (FormatException)
             {
@@ -974,6 +1021,8 @@ public class ClientUI
                 Console.WriteLine("El stock ingresado es demasiado grande.");
             }
         }
+
+        return stock;
     }
 
     // Bucle con bandera en vez de while (true): termina cuando se ingresa un
@@ -1013,7 +1062,7 @@ public class ClientUI
         if (valor == null ||
             valor.Trim().Equals(COMANDO_VOLVER, StringComparison.OrdinalIgnoreCase))
         {
-            throw new OperationCanceledException();
+            throw new VolverAlMenuException();
         }
 
         return valor;
@@ -1021,24 +1070,29 @@ public class ClientUI
 
     private static string LeerCampo(string mensaje)
     {
-        while (true)
+        string valor = string.Empty;
+        bool campoValido = false;
+
+        while (!campoValido)
         {
-            string valor = LeerEntrada(mensaje);
+            valor = LeerEntrada(mensaje);
 
             if (string.IsNullOrWhiteSpace(valor))
             {
                 Console.WriteLine("El campo no puede estar vacío.");
-                continue;
             }
-
-            if (valor.Contains('|'))
+            else if (valor.Contains('|'))
             {
+                // '|' es el separador de campos del protocolo.
                 Console.WriteLine("El campo no puede contener '|'.");
-                continue;
             }
-
-            return valor;
+            else
+            {
+                campoValido = true;
+            }
         }
+
+        return valor;
     }
     
 }

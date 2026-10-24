@@ -1,14 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
 using Edison.Network;
 using Edison.Network.Entities;
 
 namespace Edison.Server
 {
-    // Singleton thread-safe que mantiene el estado del servidor en memoria.
+    // Singleton seguro para acceso concurrente que mantiene el estado del servidor en memoria.
     // El semáforo protege todas las listas y sus contadores. Los objetos compartidos no salen
     // de DbContext: se devuelve texto o una copia construida antes de liberar el semáforo.
     public sealed class DbContext
@@ -123,7 +121,7 @@ namespace Edison.Server
 
         // Arma el listado (un ModeloVehiculo.Serialize() por línea, igual formato que antes) dentro
         // del semáforo. Antes se devolvían los mismos objetos ModeloVehiculo que muta el resto de los
-        // métodos y se serializaban afuera, así que un hilo podía leer un modelo a medio
+        // métodos y se serializaban afuera, así que una tarea podía leer un modelo a medio
         // modificar (por ejemplo, mientras se confirma una reserva).
         public async Task<string> ObtenerListadoVehiculosAsync()
         {
@@ -157,8 +155,9 @@ namespace Edison.Server
         }
         
         // Reservas del usuario (CR9), de la más vieja a la más nueva, una Reserva.Serialize() por
-        // línea. Se serializa dentro del semáforo por el mismo motivo que ObtenerListadoVehiculos: el
-        // hilo de fondo cambia Estado y UltimaActualizacion de estas mismas reservas al procesarlas.
+        // línea. Se serializa dentro del semáforo por el mismo motivo que ObtenerListadoVehiculos:
+        // la tarea que procesa las pendientes cambia Estado y UltimaActualizacion de estas mismas
+        // reservas.
         public async Task<string> ObtenerReservasDeUsuarioAsync(string nombreUsuario)
         {
             await _semaforo.WaitAsync();
