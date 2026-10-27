@@ -21,6 +21,7 @@ public sealed class GeneradorComprobantes
     public async Task GenerarAsync(Reserva reserva)
     {
         string ruta = Path.Combine(_carpeta, $"comprobante-reserva-{reserva.Id}.txt");
+        string temporal = ruta + "." + Guid.NewGuid().ToString("N") + ".part";
 
         string contenido = string.Join(Environment.NewLine,
             "Comprobante de reserva",
@@ -36,8 +37,10 @@ public sealed class GeneradorComprobantes
         {
             Directory.CreateDirectory(_carpeta);
 
-            // Sin indicar codificación, WriteAllTextAsync escribe UTF-8 sin BOM.
-            await File.WriteAllTextAsync(ruta, contenido);
+            // Se publica solo el archivo completo. Al reiniciar se puede repetir esta
+            // operación sobre una Confirmada sin cambiar la reserva en MySQL.
+            await File.WriteAllTextAsync(temporal, contenido);
+            File.Move(temporal, ruta, overwrite: true);
         }
         catch (IOException ex)
         {
@@ -46,6 +49,21 @@ public sealed class GeneradorComprobantes
         catch (UnauthorizedAccessException ex)
         {
             Console.WriteLine($"No hay permiso para escribir el comprobante de la reserva #{reserva.Id}: {ex.Message}");
+        }
+        finally
+        {
+            try
+            {
+                File.Delete(temporal);
+            }
+            catch (IOException ex)
+            {
+                Console.WriteLine($"No se pudo limpiar el comprobante temporal #{reserva.Id}: {ex.Message}");
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                Console.WriteLine($"Sin permiso para limpiar el comprobante temporal #{reserva.Id}: {ex.Message}");
+            }
         }
     }
 }

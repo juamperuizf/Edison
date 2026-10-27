@@ -386,6 +386,36 @@ public sealed class DbContext
         }
     }
 
+    // Una confirmación ya persistida puede no tener archivo si falló el disco justo
+    // después del commit. Al iniciar se vuelven a generar sus comprobantes.
+    public async Task<List<Reserva>> ObtenerReservasConfirmadasAsync()
+    {
+        await _semaforo.WaitAsync();
+        try
+        {
+            await using MySqlConnection conexion = await AbrirConexionAsync();
+            using MySqlCommand comando = new MySqlCommand(
+                """
+                SELECT id, nombre_usuario, id_modelo_vehiculo, nombre_modelo,
+                       fecha_solicitud_utc, ultima_actualizacion_utc, estado
+                FROM reservas
+                WHERE estado = @confirmada
+                ORDER BY id
+                """, conexion);
+            comando.Parameters.AddWithValue("@confirmada", EstadoReserva.Confirmada.ToString());
+            await using MySqlDataReader lector = await comando.ExecuteReaderAsync();
+
+            List<Reserva> confirmadas = new List<Reserva>();
+            while (await lector.ReadAsync())
+                confirmadas.Add(LeerReserva(lector));
+            return confirmadas;
+        }
+        finally
+        {
+            _semaforo.Release();
+        }
+    }
+
     public async Task<Resultado<Reserva>> CancelarReservaAsync(string nombreUsuario, int idReserva)
     {
         await _semaforo.WaitAsync();

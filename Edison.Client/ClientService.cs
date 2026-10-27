@@ -176,23 +176,12 @@ public class ClientService
 
     public async Task<ModeloVehiculo> AltaVehiculoAsync(
         ModeloVehiculo modelo,
-        byte[] imagen)
+        string? rutaImagen)
     {
         byte[] metadata = Encoding.UTF8.GetBytes(modelo.Serialize());
-        byte[] largoMetadata = BitConverter.GetBytes(metadata.Length);
-
-        byte[] datos = new byte[
-            largoMetadata.Length + metadata.Length + imagen.Length];
-
-        largoMetadata.CopyTo(datos, 0);
-
-        metadata.CopyTo(datos, largoMetadata.Length);
-
-        imagen.CopyTo(datos, largoMetadata.Length + metadata.Length);
-
-        Frame respuesta = await EnviarSolicitudAsync(
+        Frame respuesta = await EnviarSolicitudConImagenAsync(
             ProtocolConstants.CMD_ALTA_VEHICULO,
-            datos);
+            metadata, rutaImagen);
 
         string modeloSerializado =
             Encoding.UTF8.GetString(respuesta.Data);
@@ -209,7 +198,7 @@ public class ClientService
         DateTime fechaEntrega,
         int nuevoStock,
         string nombreImagenNueva,
-        byte[] imagenNueva)
+        string? rutaImagenNueva)
     {
         string textoMetadata = string.Join(
             ProtocolConstants.SEPARATOR.ToString(),
@@ -221,16 +210,30 @@ public class ClientService
             nombreImagenNueva);
 
         byte[] metadata = Encoding.UTF8.GetBytes(textoMetadata);
-        byte[] largoMetadata = BitConverter.GetBytes(metadata.Length);
+        await EnviarSolicitudConImagenAsync(
+            ProtocolConstants.CMD_MODIFICAR_VEHICULO, metadata, rutaImagenNueva);
+    }
 
-        byte[] datos = new byte[
-            largoMetadata.Length + metadata.Length + imagenNueva.Length];
+    private async Task<Frame> EnviarSolicitudConImagenAsync(
+        short comando, byte[] metadata, string? rutaImagen)
+    {
+        await using FileStream? imagen = rutaImagen == null ? null :
+            new FileStream(rutaImagen, FileMode.Open, FileAccess.Read,
+                FileShare.Read, StreamTransfer.BLOCK_SIZE, useAsync: true);
 
-        largoMetadata.CopyTo(datos, 0);
-        metadata.CopyTo(datos, largoMetadata.Length);
-        imagenNueva.CopyTo(datos, largoMetadata.Length + metadata.Length);
+        long largoImagen = imagen?.Length ?? 0;
+        long largoDatos = sizeof(int) + metadata.Length + largoImagen;
+        if (largoDatos > ProtocolConstants.MAX_DATA_LENGTH)
+            throw new InvalidOperationException("La imagen supera el tamaño permitido por el protocolo.");
 
-        await EnviarSolicitudAsync(ProtocolConstants.CMD_MODIFICAR_VEHICULO, datos);
+        await Frame.SendHeaderAsync(_stream, ProtocolConstants.REQ, comando, largoDatos);
+        var helper = new NetworkDataHelper(_stream);
+        await helper.SendAsync(BitConverter.GetBytes(metadata.Length));
+        await helper.SendAsync(metadata);
+        if (imagen != null)
+            await StreamTransfer.CopyExactlyAsync(imagen, _stream, largoImagen);
+
+        return await RecibirRespuestaAsync(comando);
     }
 
     // Payload: ID del modelo. El usuario se obtiene de la sesión en el servidor.
@@ -253,6 +256,11 @@ public class ClientService
 
         await solicitud.SendAsync(_stream);
 
+        return await RecibirRespuestaAsync(comando);
+    }
+
+    private async Task<Frame> RecibirRespuestaAsync(short comando)
+    {
         Frame respuesta = await Frame.ReceiveAsync(_stream);
 
         if (respuesta.Header != ProtocolConstants.RES)
@@ -320,46 +328,77 @@ public class ClientService
         return true;
     }
     
-    // Devuelve el nombre actual del archivo y sus bytes.
-    public async Task<(string NombreArchivo, byte[] Datos)> DescargarImagenAsync(int idModelo)
+    // Recibe la respuesta por bloques y publica el archivo solo cuando llegó completo.
+    public async Task<string> DescargarImagenAsync(int idModelo, string carpeta)
     {
         byte[] pedido = Encoding.UTF8.GetBytes(
             idModelo.ToString(CultureInfo.InvariantCulture));
 
-        Frame respuesta = await EnviarSolicitudAsync(
-            ProtocolConstants.CMD_DESCARGAR_IMAGEN,
-            pedido);
+        await new Frame(ProtocolConstants.REQ,
+            ProtocolConstants.CMD_DESCARGAR_IMAGEN, pedido).SendAsync(_stream);
 
-        byte[] datos = respuesta.Data;
+        FrameHeader header = await Frame.ReceiveHeaderAsync(_stream);
+        if (header.Header != ProtocolConstants.RES ||
+            header.Cmd != ProtocolConstants.CMD_DESCARGAR_IMAGEN)
+            throw new InvalidDataException("Respuesta de imagen inválida.");
+        if (header.DataLength < 3)
+            throw new InvalidDataException("Respuesta de imagen incompleta.");
 
-        if (datos.Length < sizeof(int))
+        var helper = new NetworkDataHelper(_stream);
+        string estado = Encoding.UTF8.GetString(await helper.ReceiveAsync(3));
+        if (estado == "ER|")
         {
-            throw new InvalidDataException(
-                "Falta el largo del nombre de la imagen.");
+            string mensaje = Encoding.UTF8.GetString(
+                await helper.ReceiveAsync(header.DataLength - 3));
+            throw new InvalidOperationException(mensaje);
         }
+        if (estado != "OK|" || header.DataLength < 3 + sizeof(int))
+            throw new InvalidDataException("Estado de imagen inválido.");
 
-        int largoNombre = BitConverter.ToInt32(datos, 0);
+        int largoNombre = BitConverter.ToInt32(
+            await helper.ReceiveAsync(sizeof(int)), 0);
+        if (largoNombre <= 0 || largoNombre > 255 ||
+            largoNombre > header.DataLength - 3 - sizeof(int))
+            throw new InvalidDataException("El largo del nombre de la imagen no es válido.");
 
-        if (largoNombre <= 0 || largoNombre > datos.Length - sizeof(int))
+        string nombreArchivo = Encoding.UTF8.GetString(await helper.ReceiveAsync(largoNombre));
+        string extension = Path.GetExtension(nombreArchivo).ToLowerInvariant();
+        if (extension != ".jpg" && extension != ".jpeg" && extension != ".png")
+            throw new InvalidDataException("El servidor indicó una extensión de imagen no válida.");
+
+        int largoImagen = header.DataLength - 3 - sizeof(int) - largoNombre;
+        if (largoImagen <= 0)
+            throw new InvalidDataException("El servidor envió una imagen vacía.");
+
+        string nombreSalida = $"vehiculo-{idModelo}-{Guid.NewGuid():N}{extension}";
+        string rutaSalida = Path.Combine(carpeta, nombreSalida);
+        string temporal = rutaSalida + ".part";
+
+        try
         {
-            throw new InvalidDataException(
-                "El largo del nombre de la imagen no es válido.");
+            await using (FileStream archivo = new FileStream(temporal, FileMode.CreateNew,
+                             FileAccess.Write, FileShare.None, StreamTransfer.BLOCK_SIZE, useAsync: true))
+            {
+                await StreamTransfer.CopyExactlyAsync(_stream, archivo, largoImagen);
+            }
+
+            File.Move(temporal, rutaSalida);
+            return rutaSalida;
         }
-
-        string nombreArchivo = Encoding.UTF8.GetString(
-            datos, sizeof(int), largoNombre);
-
-        int inicioImagen = sizeof(int) + largoNombre;
-        byte[] imagen = new byte[datos.Length - inicioImagen];
-
-        if (imagen.Length == 0)
+        finally
         {
-            throw new InvalidDataException(
-                "El servidor envió una imagen vacía.");
+            try
+            {
+                File.Delete(temporal);
+            }
+            catch (IOException ex)
+            {
+                Console.WriteLine($"No se pudo borrar la descarga incompleta: {ex.Message}");
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                Console.WriteLine($"Sin permiso para borrar la descarga incompleta: {ex.Message}");
+            }
         }
-
-        Array.Copy(datos, inicioImagen, imagen, 0, imagen.Length);
-
-        return (nombreArchivo, imagen);
     }
 }
