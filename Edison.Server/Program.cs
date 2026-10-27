@@ -62,6 +62,9 @@ class Server
             return;
         }
 
+        LimpiarTemporales(_carpetaImagenes);
+        LimpiarTemporales(carpetaComprobantes);
+
         TcpListener listener = new TcpListener(localEndPoint);
 
         // Un puerto ocupado o una IP que no es de esta máquina son errores de configuración: se avisa
@@ -91,6 +94,11 @@ class Server
         TimeSpan tiempoResolucion = TimeSpan.FromSeconds(tiempoReservaSegundos);
         GeneradorComprobantes comprobantes = new GeneradorComprobantes(carpetaComprobantes);
         ReservasPendientes reservasPendientes = new ReservasPendientes(tiempoResolucion, comprobantes, token);
+
+        // Si el proceso terminó entre el commit de una confirmación y la escritura
+        // del archivo, reconstruimos el comprobante desde los datos persistidos.
+        foreach (Reserva confirmada in await DbContext.Instance.ObtenerReservasConfirmadasAsync())
+            await comprobantes.GenerarAsync(confirmada);
 
         // Las reservas Pendientes sobreviven en MySQL. Al arrancar, se programa el tiempo
         // que les falte desde la solicitud original, o se resuelven enseguida si ya vencieron.
@@ -162,6 +170,39 @@ class Server
         {
             throw new ConfigurationErrorsException(
                 $"'{clave}' no es una ruta válida (valor actual: '{valor}').", ex);
+        }
+    }
+
+    private static void LimpiarTemporales(string carpeta)
+    {
+        if (!Directory.Exists(carpeta))
+            return;
+
+        try
+        {
+            foreach (string ruta in Directory.EnumerateFiles(carpeta, "*.part"))
+            {
+                try
+                {
+                    File.Delete(ruta);
+                }
+                catch (IOException ex)
+                {
+                    Console.WriteLine($"No se pudo limpiar '{ruta}': {ex.Message}");
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    Console.WriteLine($"Sin permiso para limpiar '{ruta}': {ex.Message}");
+                }
+            }
+        }
+        catch (IOException ex)
+        {
+            Console.WriteLine($"No se pudo revisar la carpeta '{carpeta}': {ex.Message}");
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            Console.WriteLine($"Sin permiso para revisar la carpeta '{carpeta}': {ex.Message}");
         }
     }
 
@@ -241,12 +282,48 @@ class Server
             {
                 try
                 {
-                    // El token se pasa solo a la espera del próximo pedido, no a los handlers: si
-                    // llega el apagado en medio de un pedido, ese pedido termina (por ejemplo, se
-                    // guarda la imagen y se responde) y la conexión recién se corta al esperar el
-                    // siguiente. Así ningún pedido queda a medias ni sin respuesta.
-                    Frame requestFrame = await Frame.ReceiveAsync(stream, token);
-                    await ProcesarComandoAsync(stream, requestFrame, sesion, reservasPendientes);
+                    FrameHeader header = await Frame.ReceiveHeaderAsync(stream, token);
+                    if (header.Header != ProtocolConstants.REQ)
+                        throw new ProtocolException("Se esperaba una solicitud REQ.");
+
+                    if (header.Cmd == ProtocolConstants.CMD_ALTA_VEHICULO ||
+                        header.Cmd == ProtocolConstants.CMD_MODIFICAR_VEHICULO)
+                    {
+                        if (!sesion.EstaAutenticada)
+                        {
+                            await StreamTransfer.CopyExactlyAsync(stream, Stream.Null, header.DataLength, token);
+                            await Respuestas.EnviarErrorAsync(stream, header.Cmd, "Debe iniciar sesión.");
+                            continue;
+                        }
+
+                        string? temporal = null;
+                        try
+                        {
+                            (byte[] metadata, temporal) = await RecibirCargaImagenAsync(
+                                stream, header.DataLength, token);
+                            if (header.Cmd == ProtocolConstants.CMD_ALTA_VEHICULO)
+                                await ManejarAltaVehiculoAsync(stream, header.Cmd, metadata, temporal, sesion);
+                            else
+                                await ManejarModificarVehiculoAsync(stream, header.Cmd, metadata, temporal, sesion);
+                        }
+                        catch (Exception ex) when (ex is FormatException or IndexOutOfRangeException
+                                                   or OverflowException or ArgumentException)
+                        {
+                            Console.WriteLine($"Datos inválidos en el pedido (cmd={header.Cmd}): {ex.Message}");
+                            await Respuestas.EnviarErrorAsync(stream, header.Cmd, "Datos inválidos en el pedido.");
+                        }
+                        finally
+                        {
+                            BorrarImagenSiExiste(temporal);
+                        }
+                    }
+                    else
+                    {
+                        byte[] data = await new NetworkDataHelper(stream)
+                            .ReceiveAsync(header.DataLength, token);
+                        await ProcesarComandoAsync(stream,
+                            new Frame(header.Header, header.Cmd, data), sesion, reservasPendientes);
+                    }
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
                 {
@@ -318,10 +395,6 @@ class Server
                     await AutenticacionHandlers.ManejarLogoutAsync(stream, cmd, requestFrame.Data, sesion);
                     break;
 
-                case ProtocolConstants.CMD_ALTA_VEHICULO:
-                    await ManejarAltaVehiculoAsync(stream, cmd, requestFrame.Data, sesion);
-                    break;
-
                 case ProtocolConstants.CMD_LISTAR_VEHICULOS:
                     await ManejarListarVehiculosAsync(stream, cmd);
                     break;
@@ -338,10 +411,6 @@ class Server
 
                 case ProtocolConstants.CMD_MIS_RESERVAS:
                     await ReservasHandlers.ManejarMisReservasAsync(stream, cmd, sesion);
-                    break;
-
-                case ProtocolConstants.CMD_MODIFICAR_VEHICULO:
-                    await ManejarModificarVehiculoAsync(stream, cmd, requestFrame.Data, sesion);
                     break;
 
                 case ProtocolConstants.CMD_ELIMINAR_VEHICULO:
@@ -368,28 +437,52 @@ class Server
         }
     }
 
+    // El encabezado conserva LARGO como total de DATOS. Solo metadata va a un arreglo;
+    // los bytes de imagen se copian a un temporal de a 32 KiB.
+    private static async Task<(byte[] Metadata, string? Temporal)> RecibirCargaImagenAsync(
+        NetworkStream stream, int dataLength, CancellationToken token)
+    {
+        if (dataLength < sizeof(int))
+            throw new ProtocolException("Falta el largo de la metadata.");
+
+        var helper = new NetworkDataHelper(stream);
+        byte[] largoBytes = await helper.ReceiveAsync(sizeof(int), token);
+        int largoMetadata = BitConverter.ToInt32(largoBytes, 0);
+        if (largoMetadata < 0 || largoMetadata > dataLength - sizeof(int))
+            throw new ProtocolException("Largo de metadata inválido.");
+
+        byte[] metadata = await helper.ReceiveAsync(largoMetadata, token);
+        int largoImagen = dataLength - sizeof(int) - largoMetadata;
+        if (largoImagen == 0)
+            return (metadata, null);
+
+        Directory.CreateDirectory(_carpetaImagenes);
+        string temporal = Guid.NewGuid().ToString("N") + ".part";
+        string ruta = Path.Combine(_carpetaImagenes, temporal);
+        try
+        {
+            await using FileStream archivo = new FileStream(ruta, FileMode.CreateNew,
+                FileAccess.Write, FileShare.None, StreamTransfer.BLOCK_SIZE, useAsync: true);
+            await StreamTransfer.CopyExactlyAsync(stream, archivo, largoImagen, token);
+            return (metadata, temporal);
+        }
+        catch
+        {
+            BorrarImagenSiExiste(temporal);
+            throw;
+        }
+    }
+
     // Payload: [4 bytes largo de metadata][metadata = ModeloVehiculo.Serialize(), con Id=0 y
     // UnidadesDisponibles=UnidadesReservadas=0 como placeholders][bytes de la imagen]
     private static async Task ManejarAltaVehiculoAsync(
         NetworkStream stream,
         short cmd,
-        byte[] data,
+        byte[] metadataBytes,
+        string? temporal,
         SesionCliente sesion)
     {
-        if (data.Length < sizeof(int))
-        {
-            throw new FormatException("Falta el largo de la metadata.");
-        }
-
-        int largoMetadata = BitConverter.ToInt32(data, 0);
-
-        if (largoMetadata < 0 || largoMetadata > data.Length - sizeof(int))
-        {
-            throw new FormatException("Largo de metadata inválido.");
-        }
-
-        string metadata = Encoding.UTF8.GetString(data, 4, largoMetadata);
-        byte[] imagenBytes = data.Skip(4 + largoMetadata).ToArray();
+        string metadata = Encoding.UTF8.GetString(metadataBytes);
 
         ModeloVehiculo modelo = ModeloVehiculo.Deserialize(metadata);
         modelo.NombreModelo = modelo.NombreModelo.Trim();
@@ -404,7 +497,7 @@ class Server
             return;
         }
 
-        if (imagenBytes.Length == 0 &&
+        if (temporal == null &&
             !string.IsNullOrWhiteSpace(modelo.NombreImagen))
         {
             await Respuestas.EnviarErrorAsync(
@@ -412,7 +505,7 @@ class Server
             return;
         }
 
-        if (imagenBytes.Length > 0 &&
+        if (temporal != null &&
             string.IsNullOrWhiteSpace(modelo.NombreImagen))
         {
             await Respuestas.EnviarErrorAsync(
@@ -422,7 +515,7 @@ class Server
 
         string nombreImagenGuardada = string.Empty;
 
-        if (imagenBytes.Length > 0)
+        if (temporal != null)
         {
             string extension = Path.GetExtension(modelo.NombreImagen)
                 .ToLowerInvariant();
@@ -446,9 +539,8 @@ class Server
             {
                 Directory.CreateDirectory(carpetaImagenes);
 
-                await File.WriteAllBytesAsync(
-                    Path.Combine(carpetaImagenes, nombreImagenGuardada),
-                    imagenBytes);
+                File.Move(Path.Combine(carpetaImagenes, temporal),
+                    Path.Combine(carpetaImagenes, nombreImagenGuardada));
             }
             catch (IOException)
             {
@@ -494,21 +586,9 @@ class Server
     // El usuario solicitante es el de la sesión, nunca viaja en el payload.
     // Payload: [4 bytes largo metadata][Id|Descripcion|Precio|Fecha|Stock|NombreImagen][imagen]
     private static async Task ManejarModificarVehiculoAsync(
-        NetworkStream stream, short cmd, byte[] data, SesionCliente sesion)
+        NetworkStream stream, short cmd, byte[] metadataBytes, string? temporal, SesionCliente sesion)
     {
-        if (data.Length < 4)
-        {
-            throw new FormatException("Falta el largo de la metadata.");
-        }
-
-        int largoMetadata = BitConverter.ToInt32(data, 0);
-
-        if (largoMetadata < 0 || largoMetadata > data.Length - 4)
-        {
-            throw new FormatException("Largo de metadata inválido.");
-        }
-
-        string metadata = Encoding.UTF8.GetString(data, 4, largoMetadata);
+        string metadata = Encoding.UTF8.GetString(metadataBytes);
         string[] partes = metadata.Split(ProtocolConstants.SEPARATOR);
 
         if (partes.Length != CANTIDAD_CAMPOS_MODIFICAR_VEHICULO)
@@ -525,14 +605,12 @@ class Server
         int nuevoStock = int.Parse(partes[4], CultureInfo.InvariantCulture);
         string nombreImagenRecibido = partes[5];
 
-        byte[] imagenBytes = data.Skip(4 + largoMetadata).ToArray();
-
-        if (imagenBytes.Length == 0 && nombreImagenRecibido.Length > 0)
+        if (temporal == null && nombreImagenRecibido.Length > 0)
         {
             throw new FormatException("Se indicó una imagen sin enviar sus bytes.");
         }
 
-        if (imagenBytes.Length > 0 &&
+        if (temporal != null &&
             string.IsNullOrWhiteSpace(nombreImagenRecibido))
         {
             throw new FormatException("Falta el nombre de la imagen enviada.");
@@ -553,7 +631,7 @@ class Server
 
         string nombreImagenNueva = string.Empty;
 
-        if (imagenBytes.Length > 0)
+        if (temporal != null)
         {
             string extension = Path.GetExtension(nombreImagenRecibido)
                 .ToLowerInvariant();
@@ -574,7 +652,7 @@ class Server
             try
             {
                 Directory.CreateDirectory(carpeta);
-                await File.WriteAllBytesAsync(ruta, imagenBytes);
+                File.Move(Path.Combine(carpeta, temporal), ruta);
             }
             catch (IOException)
             {
@@ -724,6 +802,7 @@ class Server
 
         string ruta = Path.Combine(_carpetaImagenes, nombreSeguro);
 
+        bool respuestaIniciada = false;
         try
         {
             FileInfo archivo = new FileInfo(ruta);
@@ -741,41 +820,41 @@ class Server
             int maximoImagen = ProtocolConstants.MAX_DATA_LENGTH
                 - 3 - sizeof(int) - nombreBytes.Length;
 
-            if (archivo.Length > maximoImagen)
+            await using FileStream imagen = new FileStream(ruta, FileMode.Open,
+                FileAccess.Read, FileShare.Read, StreamTransfer.BLOCK_SIZE, useAsync: true);
+
+            if (imagen.Length == 0 || imagen.Length > maximoImagen)
             {
                 await Respuestas.EnviarErrorAsync(
-                    stream, cmd, "La imagen supera el tamaño permitido.");
+                    stream, cmd, "La imagen está vacía o supera el tamaño permitido.");
                 return;
             }
 
-            byte[] imagenBytes = await File.ReadAllBytesAsync(ruta);
-
-            if (imagenBytes.Length > maximoImagen)
-            {
-                await Respuestas.EnviarErrorAsync(
-                    stream, cmd, "La imagen supera el tamaño permitido.");
-                return;
-            }
-
+            byte[] prefijo = Encoding.UTF8.GetBytes("OK|");
             byte[] largoNombre = BitConverter.GetBytes(nombreBytes.Length);
-            byte[] respuesta = new byte[
-                largoNombre.Length + nombreBytes.Length + imagenBytes.Length];
+            long largoDatos = prefijo.Length + largoNombre.Length + nombreBytes.Length + imagen.Length;
 
-            largoNombre.CopyTo(respuesta, 0);
-            nombreBytes.CopyTo(respuesta, largoNombre.Length);
-            imagenBytes.CopyTo(
-                respuesta, largoNombre.Length + nombreBytes.Length);
-
-            await Respuestas.EnviarOkAsync(stream, cmd, respuesta);
+            // Mismos bytes de respuesta; la foto se lee del disco por bloques.
+            respuestaIniciada = true;
+            await Frame.SendHeaderAsync(stream, ProtocolConstants.RES, cmd, largoDatos);
+            var helper = new NetworkDataHelper(stream);
+            await helper.SendAsync(prefijo);
+            await helper.SendAsync(largoNombre);
+            await helper.SendAsync(nombreBytes);
+            await StreamTransfer.CopyExactlyAsync(imagen, stream, imagen.Length);
         }
         catch (IOException ex)
         {
+            if (respuestaIniciada)
+                throw; // Ya salió LARGO: no se puede enviar ER sin corromper la trama.
             Console.WriteLine($"No se pudo leer la imagen: {ex.Message}");
             await Respuestas.EnviarErrorAsync(
                 stream, cmd, "No se pudo leer la imagen.");
         }
         catch (UnauthorizedAccessException ex)
         {
+            if (respuestaIniciada)
+                throw;
             Console.WriteLine($"Sin permiso para leer la imagen: {ex.Message}");
             await Respuestas.EnviarErrorAsync(
                 stream, cmd, "No se pudo leer la imagen.");

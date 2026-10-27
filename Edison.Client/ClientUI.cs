@@ -546,7 +546,7 @@ public class ClientUI
         int stock = LeerStock();
 
         string nombreImagen = string.Empty;
-        byte[] imagen = Array.Empty<byte>();
+        string? rutaImagen = null;
 
         string entrada = LeerEntrada(
             "Ruta de imagen JPG o PNG (Enter sin imagen): ");
@@ -579,9 +579,7 @@ public class ClientUI
                     return;
                 }
 
-                imagen = await File.ReadAllBytesAsync(ruta);
-
-                if (imagen.Length == 0)
+                if (new FileInfo(ruta).Length == 0)
                 {
                     Console.WriteLine(
                         "El archivo está vacío. El alta no fue enviada.");
@@ -590,6 +588,7 @@ public class ClientUI
 
                 string identificador = Guid.NewGuid().ToString("N");
                 nombreImagen = identificador + extension;
+                rutaImagen = ruta;
             }
             catch (UnauthorizedAccessException)
             {
@@ -631,7 +630,7 @@ public class ClientUI
         };
 
         // Aca se envia 
-        ModeloVehiculo creado = await _servicio.AltaVehiculoAsync(modelo, imagen);
+        ModeloVehiculo creado = await _servicio.AltaVehiculoAsync(modelo, rutaImagen);
 
         Console.WriteLine(
             $"Vehículo registrado correctamente. ID asignado: {creado.Id}");
@@ -686,7 +685,7 @@ public class ClientUI
     int nuevoStock = LeerStock();
 
     string nombreImagenNueva = string.Empty;
-    byte[] imagenNueva = Array.Empty<byte>();
+    string? rutaImagenNueva = null;
 
     string entrada = LeerEntrada(
         "Ruta de imagen JPG o PNG (Enter para conservar la actual): ");
@@ -714,9 +713,7 @@ public class ClientUI
                 return;
             }
 
-            imagenNueva = await File.ReadAllBytesAsync(ruta);
-
-            if (imagenNueva.Length == 0)
+            if (new FileInfo(ruta).Length == 0)
             {
                 Console.WriteLine(
                     "La imagen está vacía. No se envió la modificación.");
@@ -724,6 +721,7 @@ public class ClientUI
             }
 
             nombreImagenNueva = Guid.NewGuid().ToString("N") + extension;
+            rutaImagenNueva = ruta;
         }
         catch (UnauthorizedAccessException)
         {
@@ -766,7 +764,7 @@ public class ClientUI
         fechaEntrega,
         nuevoStock,
         nombreImagenNueva,
-        imagenNueva);
+        rutaImagenNueva);
 
     Console.WriteLine("Vehículo modificado correctamente.");
 }
@@ -869,57 +867,16 @@ public class ClientUI
         return;
     }
 
-    var descarga = await _servicio.DescargarImagenAsync(elegido.Id);
-    string extension = Path.GetExtension(descarga.NombreArchivo)
-        .ToLowerInvariant();
-
-    if (extension != ".jpg" &&
-        extension != ".jpeg" &&
-        extension != ".png")
-    {
-        Console.WriteLine("El servidor indicó una extensión de imagen no válida.");
-        return;
-    }
-
-    string nombreSalida =
-        $"vehiculo-{elegido.Id}-{Guid.NewGuid():N}{extension}";
-
-    string rutaSalida = Path.Combine(carpeta, nombreSalida);
-
     try
     {
-        await File.WriteAllBytesAsync(rutaSalida, descarga.Datos);
+        string rutaSalida = await _servicio.DescargarImagenAsync(elegido.Id, carpeta);
         Console.WriteLine($"Imagen guardada en: {rutaSalida}");
     }
     catch (UnauthorizedAccessException)
     {
-        BorrarDescargaParcial(rutaSalida);
         Console.WriteLine("No tenés permiso para guardar en esa carpeta.");
     }
-    catch (IOException ex)
-    {
-        BorrarDescargaParcial(rutaSalida);
-        Console.WriteLine($"No se pudo guardar la imagen: {ex.Message}");
-    }
 }
-    
-    private static void BorrarDescargaParcial(string ruta)
-    {
-        try
-        {
-            File.Delete(ruta);
-        }
-        catch (IOException ex)
-        {
-            Console.WriteLine(
-                $"No se pudo borrar la descarga incompleta: {ex.Message}");
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            Console.WriteLine(
-                $"Sin permiso para borrar la descarga incompleta: {ex.Message}");
-        }
-    }
     
     private static decimal LeerPrecio()
     {
