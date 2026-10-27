@@ -49,7 +49,7 @@ Compose monta carpetas del repositorio en los contenedores:
 | Carpeta en la PC | Ruta en el contenedor | Uso |
 | --- | --- | --- |
 | `data/imagenes` | `/data/imagenes` del servidor | Imágenes guardadas de los modelos |
-| `data/comprobantes` | `/data/comprobantes` del servidor | Comprobantes, cuando se implemente esa función |
+| `data/comprobantes` | `/data/comprobantes` del servidor | Comprobantes: un `comprobante-reserva-N.txt` por cada reserva confirmada |
 | `data/subidas` | `/data/subidas` del cliente | Archivos que el cliente puede subir |
 | `data/descargas` | `/data/descargas` del cliente | Imágenes descargadas por el cliente |
 
@@ -67,7 +67,7 @@ Las imágenes ya no se borran automáticamente al iniciar o apagar el servidor. 
 | `ServerPort` | ambos | `8000` | Puerto TCP interno |
 | `TiempoReservaSegundos` | servidor | `10` | Tiempo para resolver reservas pendientes |
 | `ImagesPath` | servidor | `/data/imagenes` | Ruta de imágenes; también admite ruta relativa al ejecutable |
-| `ComprobantesPath` | servidor | `/data/comprobantes` | Ruta preparada para la función de comprobantes |
+| `ComprobantesPath` | servidor | `/data/comprobantes` | Ruta de comprobantes de reservas confirmadas; también admite ruta relativa al ejecutable |
 | `LocalIp`, `LocalPort` | cliente actual | `0.0.0.0`, `0` | Interfaz local y puerto efímero |
 | `ServerIp` | cliente | `servidor` | Nombre de servicio que resuelve Docker; también acepta una IPv4 manual |
 
@@ -80,6 +80,7 @@ $env:ServerIp = '0.0.0.0'
 $env:ServerPort = '8000'
 $env:TiempoReservaSegundos = '10'
 $env:ImagesPath = 'Imagenes'
+$env:ComprobantesPath = 'Comprobantes'
 dotnet run --project Edison.Server
 ```
 
