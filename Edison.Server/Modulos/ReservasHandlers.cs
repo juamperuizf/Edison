@@ -10,8 +10,10 @@ namespace Edison.Server.Modulos;
 internal static class ReservasHandlers
 {
     // Payload: IdModeloVehiculo. Respuesta: OK|<Reserva.Serialize()> con la reserva en estado Pendiente;
-    // la confirma o rechaza después la tarea de fondo del servidor.
-    public static async Task ManejarReservarAsync(NetworkStream stream, short cmd, byte[] data, SesionCliente sesion)
+    // la confirma o rechaza después la tarea propia de esa reserva (ver ReservasPendientes), al
+    // cumplirse el tiempo de resolución.
+    public static async Task ManejarReservarAsync(
+        NetworkStream stream, short cmd, byte[] data, SesionCliente sesion, ReservasPendientes reservasPendientes)
     {
         int idModelo = int.Parse(Encoding.UTF8.GetString(data), CultureInfo.InvariantCulture);
 
@@ -20,6 +22,8 @@ internal static class ReservasHandlers
 
         if (resultado.Ok)
         {
+            reservasPendientes.Programar(resultado.Valor!.Id);
+
             await Respuestas.EnviarOkAsync(stream, cmd,
                 Encoding.UTF8.GetBytes(resultado.Valor!.Serialize()));
         }
@@ -31,7 +35,8 @@ internal static class ReservasHandlers
 
     // Payload: IdReserva. Respuesta: OK|<Reserva.Serialize()> ya en estado Cancelada, o ER|<motivo>.
     // Solo se pueden cancelar reservas propias: el usuario sale de la sesión.
-    public static async Task ManejarCancelarReservaAsync(NetworkStream stream, short cmd, byte[] data, SesionCliente sesion)
+    public static async Task ManejarCancelarReservaAsync(
+        NetworkStream stream, short cmd, byte[] data, SesionCliente sesion, ReservasPendientes reservasPendientes)
     {
         int idReserva = int.Parse(Encoding.UTF8.GetString(data), CultureInfo.InvariantCulture);
 
@@ -40,6 +45,12 @@ internal static class ReservasHandlers
 
         if (resultado.Ok)
         {
+            // Primero DbContext y recién después el token: DbContext es el que comprueba que la reserva
+            // sea del usuario y se pueda cancelar. Si se cancelara el token antes, un usuario podría
+            // cortar la espera de una reserva ajena aunque el servidor le responda error. Si la reserva
+            // estaba Confirmada ya no tiene espera y Cancelar no hace nada.
+            reservasPendientes.Cancelar(idReserva);
+
             await Respuestas.EnviarOkAsync(stream, cmd,
                 Encoding.UTF8.GetBytes(resultado.Valor!.Serialize()));
         }

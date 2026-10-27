@@ -234,28 +234,18 @@ namespace Edison.Server
             }
         }
 
-        // Revisa periódicamente las reservas vencidas, de la más antigua a la más nueva.
-        public async Task ProcesarReservasPendientesAsync(TimeSpan tiempoResolucion)
+        // Copias de las reservas Pendientes, de la más antigua a la más nueva, para reprogramar su
+        // resolución al arrancar el servidor.
+        public async Task<List<Reserva>> ObtenerReservasPendientesAsync()
         {
             await _semaforo.WaitAsync();
             try
             {
-                DateTime ahora = DateTime.Now;
-
-                List<Reserva> pendientes = _reservas
+                return _reservas
                     .Where(r => r.Estado == EstadoReserva.Pendiente)
                     .OrderBy(r => r.FechaSolicitud)
+                    .Select(CopiarReserva)
                     .ToList();
-
-                foreach (Reserva reserva in pendientes)
-                {
-                    if (ahora - reserva.FechaSolicitud < tiempoResolucion)
-                    {
-                        continue;
-                    }
-
-                    ResolverReservaSinSemaforo(reserva);
-                }
             }
             finally
             {
