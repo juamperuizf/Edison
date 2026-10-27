@@ -353,38 +353,36 @@ public sealed class DbContext
         }
     }
 
-    // El timer actual usa este método hasta que se integre la tarea cancelable por reserva.
-    public async Task ProcesarReservasPendientesAsync(TimeSpan tiempoResolucion)
+    // Al reiniciar el servidor, las pendientes siguen en MySQL y se reprograman
+    // por el tiempo que les reste desde la solicitud original.
+    public async Task<List<Reserva>> ObtenerReservasPendientesAsync()
     {
-        List<int> ids;
         await _semaforo.WaitAsync();
         try
         {
             await using MySqlConnection conexion = await AbrirConexionAsync();
             using MySqlCommand comando = new MySqlCommand(
                 """
-                SELECT id FROM reservas
-                WHERE estado = @pendiente AND fecha_solicitud_utc <= @limite
+                SELECT id, nombre_usuario, id_modelo_vehiculo, nombre_modelo,
+                       fecha_solicitud_utc, ultima_actualizacion_utc, estado
+                FROM reservas
+                WHERE estado = @pendiente
                 ORDER BY fecha_solicitud_utc, id
                 """, conexion);
             comando.Parameters.AddWithValue("@pendiente", EstadoReserva.Pendiente.ToString());
-            comando.Parameters.AddWithValue("@limite", DateTime.UtcNow - tiempoResolucion);
             await using MySqlDataReader lector = await comando.ExecuteReaderAsync();
 
-            ids = new List<int>();
+            List<Reserva> pendientes = new List<Reserva>();
             while (await lector.ReadAsync())
             {
-                ids.Add(lector.GetInt32(0));
+                pendientes.Add(LeerReserva(lector));
             }
+
+            return pendientes;
         }
         finally
         {
             _semaforo.Release();
-        }
-
-        foreach (int id in ids)
-        {
-            await ResolverReservaAsync(id);
         }
     }
 

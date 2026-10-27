@@ -18,7 +18,6 @@ class Server
 {
     private const int PUERTO_MINIMO = 1;
     private const int TIEMPO_RESERVA_SEGUNDOS_MINIMO = 1;
-    private const int TIEMPO_ENTRE_CICLOS_MS = 1000;
     private const int CANTIDAD_CAMPOS_MODIFICAR_VEHICULO = 6;
 
     private static string _carpetaImagenes = string.Empty;
@@ -27,6 +26,7 @@ class Server
     {
         IPEndPoint localEndPoint;
         int tiempoReservaSegundos;
+        string carpetaComprobantes;
 
         // Configuración con SettingsManager (S14), sin valores por defecto silenciosos: si falta una
         // clave o un valor es inválido, el servidor avisa qué corregir y no llega a levantar el socket.
@@ -37,6 +37,7 @@ class Server
             tiempoReservaSegundos =
                 LeerEnteroConfig(ConfigKeys.TiempoReservaSegundos, TIEMPO_RESERVA_SEGUNDOS_MINIMO, int.MaxValue);
             _carpetaImagenes = LeerRutaConfig(ConfigKeys.ImagesPath);
+            carpetaComprobantes = LeerRutaConfig(ConfigKeys.ComprobantesPath);
 
             localEndPoint = new IPEndPoint(ip, puerto);
         }
@@ -82,14 +83,24 @@ class Server
         }
 
         // Reemplaza a las banderas de control de los bucles (SR4): 'q' en la consola lo cancela y
-        // el token corta la espera de conexiones, la de cada cliente y la del timer.
+        // el token corta la espera de conexiones, la de cada cliente y la de las reservas pendientes.
         using CancellationTokenSource apagado = new CancellationTokenSource();
         CancellationToken token = apagado.Token;
 
-        // Tarea de fondo que resuelve reservas Pendientes (CR5). Llamar al método ya la pone en
-        // marcha: entre ciclos espera con Task.Delay, sin ocupar un hilo.
+        // Cada reserva Pendiente se resuelve con su propia tarea (CR5, ver ReservasPendientes).
         TimeSpan tiempoResolucion = TimeSpan.FromSeconds(tiempoReservaSegundos);
-        Task tareaTimer = ProcesarReservasPeriodicamenteAsync(tiempoResolucion, token);
+        GeneradorComprobantes comprobantes = new GeneradorComprobantes(carpetaComprobantes);
+        ReservasPendientes reservasPendientes = new ReservasPendientes(tiempoResolucion, comprobantes, token);
+
+        // Las reservas Pendientes sobreviven en MySQL. Al arrancar, se programa el tiempo
+        // que les falte desde la solicitud original, o se resuelven enseguida si ya vencieron.
+        DateTime ahora = DateTime.Now;
+
+        foreach (Reserva pendiente in await DbContext.Instance.ObtenerReservasPendientesAsync())
+        {
+            TimeSpan espera = pendiente.FechaSolicitud + tiempoResolucion - ahora;
+            reservasPendientes.Programar(pendiente.Id, espera < TimeSpan.Zero ? TimeSpan.Zero : espera);
+        }
 
         // Consola que permite un cierre controlado del servidor (SR4). Console.ReadLine bloquea y
         // .NET no tiene lectura asincrónica real de consola, así que se ejecuta en el pool de hilos
@@ -110,7 +121,7 @@ class Server
 
                 // Llamar al método async ya pone en marcha la atención del cliente: avanza por su
                 // cuenta en cada await y el bucle sigue aceptando conexiones sin esperarla.
-                tareasClientes.Add(HandleClientAsync(cliente, token));
+                tareasClientes.Add(HandleClientAsync(cliente, reservasPendientes, token));
             }
             catch (OperationCanceledException)
             {
@@ -126,9 +137,10 @@ class Server
 
         listener.Stop();
 
-        // Esperamos a que terminen las tareas de clientes y de fondo.
+        // Esperamos a que terminen las tareas de clientes y de fondo. Las reservas van después de los
+        // clientes: un cliente que estaba terminando un pedido de reserva todavía puede programar una.
         await Task.WhenAll(tareasClientes);
-        await tareaTimer;
+        await reservasPendientes.EsperarTodasAsync();
         await tareaConsola;
 
         Console.WriteLine("Servidor detenido.");
@@ -182,39 +194,9 @@ class Server
         return numero;
     }
 
-    // Se despierta cada segundo para detectar con precisión de 1 s las reservas que ya cumplieron
-    // 'tiempoReservaSegundos' desde su FechaSolicitud, en vez de esperar todo ese tiempo de una vez.
-    private static async Task ProcesarReservasPeriodicamenteAsync(
-        TimeSpan tiempoResolucion, CancellationToken token)
-    {
-        bool ejecutando = true;
-
-        while (ejecutando)
-        {
-            try
-            {
-                await DbContext.Instance.ProcesarReservasPendientesAsync(tiempoResolucion);
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Error procesando reservas pendientes: {ex.Message}");
-            }
-
-            try
-            {
-                await Task.Delay(TIEMPO_ENTRE_CICLOS_MS, token);
-            }
-            catch (OperationCanceledException)
-            {
-                // Apagado del servidor: no es un error, solo termina el bucle
-                ejecutando = false;
-            }
-        }
-    }
-
     // Espera un comando por consola para apagar el servidor de forma controlada (SR4). Con 'q'
     // cancela el token: eso corta la espera de conexiones, la espera del próximo pedido de cada
-    // cliente y la del timer, sin tener que cerrar sockets a la fuerza para desbloquearlas.
+    // cliente y la de cada reserva pendiente, sin tener que cerrar sockets a la fuerza para desbloquearlas.
     private static void EscucharApagado(CancellationTokenSource apagado)
     {
         Console.WriteLine("Escriba 'q' y presione Enter para apagar el servidor.");
@@ -240,7 +222,8 @@ class Server
 
     // Atiende a un cliente hasta que se desconecta o se apaga el servidor. Todas las excepciones
     // se atrapan acá: la tarea siempre termina bien, así el Task.WhenAll del apagado no falla.
-    public static async Task HandleClientAsync(TcpClient cliente, CancellationToken token)
+    public static async Task HandleClientAsync(
+        TcpClient cliente, ReservasPendientes reservasPendientes, CancellationToken token)
     {
         Console.WriteLine("Cliente conectado.");
         bool conectado = true;
@@ -263,7 +246,7 @@ class Server
                     // guarda la imagen y se responde) y la conexión recién se corta al esperar el
                     // siguiente. Así ningún pedido queda a medias ni sin respuesta.
                     Frame requestFrame = await Frame.ReceiveAsync(stream, token);
-                    await ProcesarComandoAsync(stream, requestFrame, sesion);
+                    await ProcesarComandoAsync(stream, requestFrame, sesion, reservasPendientes);
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
                 {
@@ -299,7 +282,8 @@ class Server
         }
     }
 
-    private static async Task ProcesarComandoAsync(NetworkStream stream, Frame requestFrame, SesionCliente sesion)
+    private static async Task ProcesarComandoAsync(
+        NetworkStream stream, Frame requestFrame, SesionCliente sesion, ReservasPendientes reservasPendientes)
     {
         short cmd = requestFrame.Cmd;
 
@@ -343,11 +327,13 @@ class Server
                     break;
 
                 case ProtocolConstants.CMD_RESERVAR:
-                    await ReservasHandlers.ManejarReservarAsync(stream, cmd, requestFrame.Data, sesion);
+                    await ReservasHandlers.ManejarReservarAsync(
+                        stream, cmd, requestFrame.Data, sesion, reservasPendientes);
                     break;
 
                 case ProtocolConstants.CMD_CANCELAR_RESERVA:
-                    await ReservasHandlers.ManejarCancelarReservaAsync(stream, cmd, requestFrame.Data, sesion);
+                    await ReservasHandlers.ManejarCancelarReservaAsync(
+                        stream, cmd, requestFrame.Data, sesion, reservasPendientes);
                     break;
 
                 case ProtocolConstants.CMD_MIS_RESERVAS:
