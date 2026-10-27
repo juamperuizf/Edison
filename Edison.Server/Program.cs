@@ -10,6 +10,7 @@ using System.Text;
 using Edison.Network;
 using Edison.Network.Entities;
 using Edison.Server.Modulos;
+using MySqlConnector;
 
 namespace Edison.Server;
 
@@ -46,6 +47,21 @@ class Server
             return;
         }
 
+        try
+        {
+            await DbContext.VerificarConexionAsync();
+        }
+        catch (ConfigurationErrorsException ex)
+        {
+            Console.WriteLine($"Error de configuración de la base, el servidor no se inicia: {ex.Message}");
+            return;
+        }
+        catch (MySqlException ex)
+        {
+            Console.WriteLine($"No se pudo acceder a la base de datos: {ex.Message}");
+            return;
+        }
+
         TcpListener listener = new TcpListener(localEndPoint);
 
         // Un puerto ocupado o una IP que no es de esta máquina son errores de configuración: se avisa
@@ -76,9 +92,8 @@ class Server
         GeneradorComprobantes comprobantes = new GeneradorComprobantes(carpetaComprobantes);
         ReservasPendientes reservasPendientes = new ReservasPendientes(tiempoResolucion, comprobantes, token);
 
-        // Hoy, con los datos en memoria, no hay ninguna Pendiente al arrancar. Cuando los datos estén
-        // en la base, una reserva Pendiente sobrevive al reinicio y tiene que resolverse igual: se le
-        // programa lo que le falte de espera, o se resuelve enseguida si ya se cumplió.
+        // Las reservas Pendientes sobreviven en MySQL. Al arrancar, se programa el tiempo
+        // que les falte desde la solicitud original, o se resuelven enseguida si ya vencieron.
         DateTime ahora = DateTime.Now;
 
         foreach (Reserva pendiente in await DbContext.Instance.ObtenerReservasPendientesAsync())
