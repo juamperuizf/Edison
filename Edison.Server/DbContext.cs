@@ -1,606 +1,752 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
 using Edison.Network;
 using Edison.Network.Entities;
+using MySqlConnector;
 
-namespace Edison.Server
+namespace Edison.Server;
+
+// Conserva el contrato que consumen los handlers. Cada operación abre su propia conexión;
+// el pool del driver evita compartir una conexión abierta entre tareas.
+public sealed class DbContext
 {
-    // Singleton seguro para acceso concurrente que mantiene el estado del servidor en memoria.
-    // El semáforo protege todas las listas y sus contadores. Los objetos compartidos no salen
-    // de DbContext: se devuelve texto o una copia construida antes de liberar el semáforo.
-    public sealed class DbContext
+    private static readonly DbContext _instance = new DbContext();
+    private readonly SemaphoreSlim _semaforo = new SemaphoreSlim(1, 1);
+
+    private DbContext()
     {
-        private static readonly DbContext _instance = new DbContext();
-        private readonly SemaphoreSlim _semaforo = new SemaphoreSlim(1, 1);
+    }
 
-        private readonly List<Usuario> _usuarios = new List<Usuario>();
-        private readonly List<ModeloVehiculo> _modelosVehiculo = new List<ModeloVehiculo>();
-        private readonly List<Reserva> _reservas = new List<Reserva>();
-        private readonly List<ActividadHistorial> _historialActividades = new List<ActividadHistorial>();
+    public static DbContext Instance => _instance;
 
-        // Contadores que solo crecen: a diferencia de Max(id) + 1, no reusan un id ya entregado
-        // cuando se borra el elemento que tenía el id más alto. Se leen e incrementan siempre
-        // dentro del semáforo.
-        private int _proximoIdModelo = 1;
-        private int _proximoIdReserva = 1;
-        private int _proximoIdActividad = 1;
+    public static async Task VerificarConexionAsync()
+    {
+        await using MySqlConnection conexion = await AbrirConexionAsync();
+        using MySqlCommand comando = new MySqlCommand("SELECT 1 FROM usuarios LIMIT 1", conexion);
+        await comando.ExecuteScalarAsync();
+    }
 
-        private DbContext()
+    private static async Task<MySqlConnection> AbrirConexionAsync()
+    {
+        MySqlConnection conexion = new MySqlConnection(
+            SettingsManager.Read(ConfigKeys.DbConnectionString));
+
+        try
         {
+            await conexion.OpenAsync();
+            return conexion;
         }
-
-        public static DbContext Instance => _instance;
-
-        // Devuelve true si NombreUsuario/Contrasena coinciden. Devuelve bool y no el Usuario guardado
-        // para no sacar referencias de la lista compartida fuera del semáforo (mismo criterio que
-        // ObtenerListadoVehiculos). Deja registro en el historial cuando el login es exitoso.
-        public async Task<bool> ValidarLoginAsync(string nombreUsuario, string contrasena)
+        catch
         {
-            await _semaforo.WaitAsync();
+            await conexion.DisposeAsync();
+            throw;
+        }
+    }
+
+    public async Task<bool> ValidarLoginAsync(string nombreUsuario, string contrasena)
+    {
+        await _semaforo.WaitAsync();
+        try
+        {
+            await using MySqlConnection conexion = await AbrirConexionAsync();
+            await using MySqlTransaction transaccion = await conexion.BeginTransactionAsync();
+
+            using MySqlCommand comando = new MySqlCommand(
+                "SELECT 1 FROM usuarios WHERE nombre_usuario = @usuario AND contrasena = @contrasena",
+                conexion, transaccion);
+            comando.Parameters.AddWithValue("@usuario", nombreUsuario);
+            comando.Parameters.AddWithValue("@contrasena", contrasena);
+
+            bool valido = await comando.ExecuteScalarAsync() != null;
+            if (valido)
+            {
+                await RegistrarActividadAsync(
+                    conexion, transaccion, nombreUsuario, TipoActividad.InicioSesion, "Inicio de sesión");
+            }
+
+            await transaccion.CommitAsync();
+            return valido;
+        }
+        finally
+        {
+            _semaforo.Release();
+        }
+    }
+
+    public async Task<bool> RegistrarUsuarioAsync(string nombreUsuario, string contrasena)
+    {
+        await _semaforo.WaitAsync();
+        try
+        {
+            await using MySqlConnection conexion = await AbrirConexionAsync();
+            using MySqlCommand comando = new MySqlCommand(
+                "INSERT INTO usuarios (nombre_usuario, contrasena) VALUES (@usuario, @contrasena)",
+                conexion);
+            comando.Parameters.AddWithValue("@usuario", nombreUsuario);
+            comando.Parameters.AddWithValue("@contrasena", contrasena);
+
             try
             {
-                bool valido = _usuarios.Any(u =>
-                    u.NombreUsuario == nombreUsuario && u.Contrasena == contrasena);
-
-                if (valido)
-                {
-                    RegistrarActividad(nombreUsuario, TipoActividad.InicioSesion, "Inicio de sesión");
-                }
-
-                return valido;
-            }
-            finally
-            {
-                _semaforo.Release();
-            }
-        }
-
-        // Devuelve false si el nombre de usuario ya existe (la comparación distingue mayúsculas).
-        // El Usuario se crea acá adentro: nadie de afuera tiene una referencia al objeto guardado.
-        public async Task<bool> RegistrarUsuarioAsync(string nombreUsuario, string contrasena)
-        {
-            await _semaforo.WaitAsync();
-            try
-            {
-                if (_usuarios.Any(u => u.NombreUsuario == nombreUsuario))
-                {
-                    return false;
-                }
-
-                _usuarios.Add(new Usuario(nombreUsuario, contrasena));
+                await comando.ExecuteNonQueryAsync();
                 return true;
             }
-            finally
+            catch (MySqlException ex) when (ex.Number == 1062)
             {
-                _semaforo.Release();
+                return false;
             }
         }
-
-        // Asigna Id, creador y unidades iniciales, agrega el modelo y deja registro en el historial.
-        // El creador sale de la sesión del servidor: lo que haya mandado el cliente en
-        // CreadoPorUsuario se pisa, porque si no cualquiera podría crear modelos a nombre de otro.
-        public async Task<ModeloVehiculo?> AgregarModeloVehiculoAsync(
-            ModeloVehiculo modelo,
-            string creadoPorUsuario)
+        finally
         {
-            await _semaforo.WaitAsync();
-            try
-            {
-                bool nombreRepetido = _modelosVehiculo.Any(m =>
-                    string.Equals(
-                        m.NombreModelo,
-                        modelo.NombreModelo,
-                        StringComparison.OrdinalIgnoreCase));
+            _semaforo.Release();
+        }
+    }
 
-                if (nombreRepetido)
+    public async Task<ModeloVehiculo?> AgregarModeloVehiculoAsync(
+        ModeloVehiculo modelo, string creadoPorUsuario)
+    {
+        await _semaforo.WaitAsync();
+        try
+        {
+            await using MySqlConnection conexion = await AbrirConexionAsync();
+            await using MySqlTransaction transaccion = await conexion.BeginTransactionAsync();
+
+            // La regla original usa OrdinalIgnoreCase, no la colación de MySQL.
+            using (MySqlCommand nombres = new MySqlCommand(
+                       "SELECT nombre_modelo FROM modelos", conexion, transaccion))
+            {
+                await using MySqlDataReader lector = await nombres.ExecuteReaderAsync();
+                while (await lector.ReadAsync())
                 {
-                    return null;
-                }
-
-                ModeloVehiculo guardado = CopiarModelo(modelo);
-                guardado.Id = _proximoIdModelo++;
-                guardado.CreadoPorUsuario = creadoPorUsuario;
-                guardado.UnidadesDisponibles = guardado.StockInicial;
-                guardado.UnidadesReservadas = 0;
-
-                _modelosVehiculo.Add(guardado);
-
-                RegistrarActividad(
-                    guardado.CreadoPorUsuario,
-                    TipoActividad.VehiculoCreado,
-                    $"Alta de modelo {guardado.NombreModelo}");
-
-                return CopiarModelo(guardado);
-            }
-            finally
-            {
-                _semaforo.Release();
-            }
-        }
-
-        // Arma el listado (un ModeloVehiculo.Serialize() por línea, igual formato que antes) dentro
-        // del semáforo. Antes se devolvían los mismos objetos ModeloVehiculo que muta el resto de los
-        // métodos y se serializaban afuera, así que una tarea podía leer un modelo a medio
-        // modificar (por ejemplo, mientras se confirma una reserva).
-        public async Task<string> ObtenerListadoVehiculosAsync()
-        {
-            await _semaforo.WaitAsync();
-            try
-            {
-                return string.Join("\n", _modelosVehiculo.Select(m => m.Serialize()));
-            }
-            finally
-            {
-                _semaforo.Release();
-            }
-        }
-        // Devuelve solamente las actividades del usuario autenticado.
-        // Se serializa dentro del semáforo porque la lista es compartida.
-        public async Task<string> ObtenerHistorialDeUsuarioAsync(string nombreUsuario)
-        {
-            await _semaforo.WaitAsync();
-            try
-            {
-                return string.Join(ProtocolConstants.LINE_SEPARATOR,
-                    _historialActividades
-                        .Where(a => a.NombreUsuario == nombreUsuario)
-                        .OrderByDescending(a => a.Id)
-                        .Select(a => a.Serialize()));
-            }
-            finally
-            {
-                _semaforo.Release();
-            }
-        }
-        
-        // Reservas del usuario (CR9), de la más vieja a la más nueva, una Reserva.Serialize() por
-        // línea. Se serializa dentro del semáforo por el mismo motivo que ObtenerListadoVehiculos:
-        // la tarea que procesa las pendientes cambia Estado y UltimaActualizacion de estas mismas
-        // reservas.
-        public async Task<string> ObtenerReservasDeUsuarioAsync(string nombreUsuario)
-        {
-            await _semaforo.WaitAsync();
-            try
-            {
-                return string.Join(ProtocolConstants.LINE_SEPARATOR, _reservas
-                    .Where(r => r.NombreUsuario == nombreUsuario)
-                    .OrderBy(r => r.FechaSolicitud)
-                    .Select(r => r.Serialize()));
-            }
-            finally
-            {
-                _semaforo.Release();
-            }
-        }
-
-        // Crea una reserva Pendiente sin descontar stock. La disponibilidad al solicitarla solo
-        // determina si se admite el pedido; otra reserva pendiente puede competir por la misma unidad.
-        // Devuelve una copia porque la reserva guardada podrá cambiar al confirmarse o cancelarse.
-        public async Task<Resultado<Reserva>> ReservarAsync(string nombreUsuario, int idModeloVehiculo)
-        {
-            await _semaforo.WaitAsync();
-            try
-            {
-                ModeloVehiculo? modelo = _modelosVehiculo.FirstOrDefault(m => m.Id == idModeloVehiculo);
-
-                if (modelo == null)
-                {
-                    return Resultado<Reserva>.Fallo("El modelo no existe.");
-                }
-
-                if (modelo.UnidadesDisponibles <= 0)
-                {
-                    return Resultado<Reserva>.Fallo("No hay unidades disponibles para reservar.");
-                }
-
-                DateTime ahora = DateTime.Now;
-                int idReserva = _proximoIdReserva++;
-                Reserva reserva = new Reserva(
-                    idReserva, nombreUsuario, idModeloVehiculo, modelo.NombreModelo, ahora, ahora, EstadoReserva.Pendiente);
-
-                _reservas.Add(reserva);
-
-                RegistrarActividad(nombreUsuario, TipoActividad.ReservaHecha,
-                    $"Reserva del modelo {modelo.NombreModelo}");
-
-                return Resultado<Reserva>.Exito(CopiarReserva(reserva));
-            }
-            finally
-            {
-                _semaforo.Release();
-            }
-        }
-
-        // Resuelve una reserva concreta si sigue Pendiente. Ok indica que se resolvió;
-        // el estado de la copia devuelta indica si quedó Confirmada o Rechazada.
-        public async Task<Resultado<Reserva>> ResolverReservaAsync(int idReserva)
-        {
-            await _semaforo.WaitAsync();
-            try
-            {
-                Reserva? reserva = _reservas.FirstOrDefault(r => r.Id == idReserva);
-                if (reserva == null || reserva.Estado != EstadoReserva.Pendiente)
-                {
-                    return Resultado<Reserva>.Fallo("La reserva no existe o ya no está pendiente.");
-                }
-
-                ResolverReservaSinSemaforo(reserva);
-                return Resultado<Reserva>.Exito(CopiarReserva(reserva));
-            }
-            finally
-            {
-                _semaforo.Release();
-            }
-        }
-
-        // Revisa periódicamente las reservas vencidas, de la más antigua a la más nueva.
-        public async Task ProcesarReservasPendientesAsync(TimeSpan tiempoResolucion)
-        {
-            await _semaforo.WaitAsync();
-            try
-            {
-                DateTime ahora = DateTime.Now;
-
-                List<Reserva> pendientes = _reservas
-                    .Where(r => r.Estado == EstadoReserva.Pendiente)
-                    .OrderBy(r => r.FechaSolicitud)
-                    .ToList();
-
-                foreach (Reserva reserva in pendientes)
-                {
-                    if (ahora - reserva.FechaSolicitud < tiempoResolucion)
+                    if (string.Equals(
+                            lector.GetString(0), modelo.NombreModelo,
+                            StringComparison.OrdinalIgnoreCase))
                     {
-                        continue;
-                    }
-
-                    ResolverReservaSinSemaforo(reserva);
-                }
-            }
-            finally
-            {
-                _semaforo.Release();
-            }
-        }
-
-        // Quien llama a este método ya tiene tomado el semáforo.
-        private void ResolverReservaSinSemaforo(Reserva reserva)
-        {
-            ModeloVehiculo? modelo = _modelosVehiculo.FirstOrDefault(m => m.Id == reserva.IdModeloVehiculo);
-
-            if (modelo != null && modelo.UnidadesDisponibles > 0)
-            {
-                modelo.UnidadesDisponibles--;
-                modelo.UnidadesReservadas++;
-
-                reserva.Estado = EstadoReserva.Confirmada;
-                reserva.UltimaActualizacion = DateTime.Now;
-
-                RegistrarActividad(reserva.NombreUsuario, TipoActividad.ReservaConfirmada,
-                    $"Reserva #{reserva.Id} del modelo {reserva.NombreModelo} confirmada");
-            }
-            else
-            {
-                string motivo = modelo == null ? "el modelo ya no existe" : "sin unidades disponibles";
-
-                reserva.Estado = EstadoReserva.Rechazada;
-                reserva.UltimaActualizacion = DateTime.Now;
-
-                RegistrarActividad(reserva.NombreUsuario, TipoActividad.ReservaRechazada,
-                    $"Reserva #{reserva.Id} rechazada: {motivo}");
-            }
-        }
-
-        // Cancela una reserva del usuario (CR6). Se puede cancelar si está Pendiente o Confirmada:
-        // - Pendiente → Cancelada: el stock no se toca porque todavía no se había descontado.
-        // - Confirmada → Cancelada: la unidad vuelve al modelo y queda disponible para otra reserva
-        //   (si el modelo ya no existiera, se cancela igual sin tocar stock).
-        // Un id inexistente y una reserva de otro usuario dan el mismo mensaje, para no revelar que
-        // existen reservas ajenas. Devuelve una copia de la reserva.
-        //
-        // Este método y el procesamiento de pendientes toman el mismo semáforo. Si se cancela
-        // primero, el timer ya no la procesa. Si el timer confirma primero, la cancelación devuelve
-        // la unidad. Nunca se ve un estado intermedio.
-        public async Task<Resultado<Reserva>> CancelarReservaAsync(string nombreUsuario, int idReserva)
-        {
-            await _semaforo.WaitAsync();
-            try
-            {
-                Reserva? reserva = _reservas.FirstOrDefault(r =>
-                    r.Id == idReserva && r.NombreUsuario == nombreUsuario);
-
-                if (reserva == null)
-                {
-                    return Resultado<Reserva>.Fallo("No existe una reserva con ese id para tu usuario.");
-                }
-
-                if (reserva.Estado == EstadoReserva.Rechazada)
-                {
-                    return Resultado<Reserva>.Fallo("No se puede cancelar una reserva rechazada.");
-                }
-
-                if (reserva.Estado == EstadoReserva.Cancelada)
-                {
-                    return Resultado<Reserva>.Fallo("La reserva ya estaba cancelada.");
-                }
-
-                if (reserva.Estado == EstadoReserva.Confirmada)
-                {
-                    ModeloVehiculo? modelo = _modelosVehiculo.FirstOrDefault(m => m.Id == reserva.IdModeloVehiculo);
-
-                    if (modelo != null)
-                    {
-                        modelo.UnidadesDisponibles++;
-                        modelo.UnidadesReservadas--;
+                        return null;
                     }
                 }
-
-                reserva.Estado = EstadoReserva.Cancelada;
-                reserva.UltimaActualizacion = DateTime.Now;
-
-                RegistrarActividad(nombreUsuario, TipoActividad.ReservaCancelada,
-                    $"Reserva #{reserva.Id} del modelo {reserva.NombreModelo} cancelada");
-
-                return Resultado<Reserva>.Exito(CopiarReserva(reserva));
             }
-            finally
-            {
-                _semaforo.Release();
-            }
+
+            using MySqlCommand insertar = new MySqlCommand(
+                """
+                INSERT INTO modelos
+                    (nombre_modelo, descripcion, precio, fecha_entrega_prometida,
+                     stock_inicial, nombre_imagen, creado_por_usuario)
+                VALUES
+                    (@nombre, @descripcion, @precio, @fecha, @stock, @imagen, @creador)
+                """,
+                conexion, transaccion);
+            insertar.Parameters.AddWithValue("@nombre", modelo.NombreModelo);
+            insertar.Parameters.AddWithValue("@descripcion", modelo.Descripcion);
+            insertar.Parameters.AddWithValue("@precio", modelo.Precio);
+            insertar.Parameters.AddWithValue("@fecha", modelo.FechaEntregaPrometida);
+            insertar.Parameters.AddWithValue("@stock", modelo.StockInicial);
+            insertar.Parameters.AddWithValue("@imagen", modelo.NombreImagen ?? string.Empty);
+            insertar.Parameters.AddWithValue("@creador", creadoPorUsuario);
+            await insertar.ExecuteNonQueryAsync();
+
+            int id = checked((int)insertar.LastInsertedId);
+            await RegistrarActividadAsync(
+                conexion, transaccion, creadoPorUsuario, TipoActividad.VehiculoCreado,
+                $"Alta de modelo {modelo.NombreModelo}");
+            await transaccion.CommitAsync();
+
+            return new ModeloVehiculo(
+                id, modelo.NombreModelo, modelo.Descripcion, modelo.Precio,
+                modelo.FechaEntregaPrometida, modelo.StockInicial,
+                modelo.StockInicial, 0, modelo.NombreImagen ?? string.Empty, creadoPorUsuario);
         }
-
-        // Reservas Pendientes o Confirmadas del modelo: las que impiden reducir stock o dar de baja (CR3/CR4)
-        public async Task<bool> TieneReservasActivasAsync(int idModeloVehiculo)
+        finally
         {
-            await _semaforo.WaitAsync();
-            try
-            {
-                return TieneReservasActivasSinSemaforo(idModeloVehiculo);
-            }
-            finally
-            {
-                _semaforo.Release();
-            }
+            _semaforo.Release();
         }
+    }
 
-        // Asume que quien la llama ya tiene el semáforo tomado.
-        private bool TieneReservasActivasSinSemaforo(int idModeloVehiculo)
+    public async Task<string> ObtenerListadoVehiculosAsync()
+    {
+        await _semaforo.WaitAsync();
+        try
         {
-            return _reservas.Any(r => r.IdModeloVehiculo == idModeloVehiculo &&
-                (r.Estado == EstadoReserva.Pendiente || r.Estado == EstadoReserva.Confirmada));
-        }
+            await using MySqlConnection conexion = await AbrirConexionAsync();
+            using MySqlCommand comando = new MySqlCommand(
+                ConsultaModelos + " ORDER BY m.id", conexion);
+            await using MySqlDataReader lector = await comando.ExecuteReaderAsync();
 
-        // Comprueba las reglas antes de guardar una imagen. Devuelve null si se puede
-        // modificar, o el motivo del rechazo. No devuelve el modelo compartido.
-        public async Task<string?> ObtenerErrorModificacionModeloVehiculoAsync(
-            int idModeloVehiculo,
-            string descripcion,
-            decimal precio,
-            int nuevoStock,
-            string usuarioSolicitante)
-        {
-            await _semaforo.WaitAsync();
-            try
+            List<string> modelos = new List<string>();
+            while (await lector.ReadAsync())
             {
-                ModeloVehiculo? modelo = _modelosVehiculo
-                    .FirstOrDefault(m => m.Id == idModeloVehiculo);
-
-                if (modelo == null)
-                {
-                    return "El modelo de vehículo no existe.";
-                }
-
-                return ObtenerErrorModificacionSinSemaforo(
-                    modelo, descripcion, precio, nuevoStock, usuarioSolicitante);
+                modelos.Add(LeerModelo(lector).Serialize());
             }
-            finally
-            {
-                _semaforo.Release();
-            }
-        }
 
-        // Se llama únicamente mientras ya está tomado el semáforo.
-        private string? ObtenerErrorModificacionSinSemaforo(
-            ModeloVehiculo modelo,
-            string descripcion,
-            decimal precio,
-            int nuevoStock,
-            string usuarioSolicitante)
+            return string.Join(ProtocolConstants.LINE_SEPARATOR, modelos);
+        }
+        finally
         {
-            if (!EsCreador(modelo, usuarioSolicitante))
+            _semaforo.Release();
+        }
+    }
+
+    public async Task<string> ObtenerHistorialDeUsuarioAsync(string nombreUsuario)
+    {
+        await _semaforo.WaitAsync();
+        try
+        {
+            await using MySqlConnection conexion = await AbrirConexionAsync();
+            using MySqlCommand comando = new MySqlCommand(
+                """
+                SELECT id, nombre_usuario, tipo_actividad, detalle, fecha_hora_utc
+                FROM historial_actividades
+                WHERE nombre_usuario = @usuario
+                ORDER BY id DESC
+                """, conexion);
+            comando.Parameters.AddWithValue("@usuario", nombreUsuario);
+            await using MySqlDataReader lector = await comando.ExecuteReaderAsync();
+
+            List<string> actividades = new List<string>();
+            while (await lector.ReadAsync())
             {
-                return "Solo el creador puede modificar este modelo.";
+                ActividadHistorial actividad = new ActividadHistorial(
+                    lector.GetInt32(0),
+                    lector.GetString(1),
+                    Enum.Parse<TipoActividad>(lector.GetString(2)),
+                    lector.GetString(3),
+                    DesdeUtc(lector.GetDateTime(4)));
+                actividades.Add(actividad.Serialize());
+            }
+
+            return string.Join(ProtocolConstants.LINE_SEPARATOR, actividades);
+        }
+        finally
+        {
+            _semaforo.Release();
+        }
+    }
+
+    public async Task<string> ObtenerReservasDeUsuarioAsync(string nombreUsuario)
+    {
+        await _semaforo.WaitAsync();
+        try
+        {
+            await using MySqlConnection conexion = await AbrirConexionAsync();
+            using MySqlCommand comando = new MySqlCommand(
+                """
+                SELECT id, nombre_usuario, id_modelo_vehiculo, nombre_modelo,
+                       fecha_solicitud_utc, ultima_actualizacion_utc, estado
+                FROM reservas
+                WHERE nombre_usuario = @usuario
+                ORDER BY fecha_solicitud_utc, id
+                """, conexion);
+            comando.Parameters.AddWithValue("@usuario", nombreUsuario);
+            await using MySqlDataReader lector = await comando.ExecuteReaderAsync();
+
+            List<string> reservas = new List<string>();
+            while (await lector.ReadAsync())
+            {
+                reservas.Add(LeerReserva(lector).Serialize());
+            }
+
+            return string.Join(ProtocolConstants.LINE_SEPARATOR, reservas);
+        }
+        finally
+        {
+            _semaforo.Release();
+        }
+    }
+
+    public async Task<Resultado<Reserva>> ReservarAsync(string nombreUsuario, int idModeloVehiculo)
+    {
+        await _semaforo.WaitAsync();
+        try
+        {
+            await using MySqlConnection conexion = await AbrirConexionAsync();
+            await using MySqlTransaction transaccion = await conexion.BeginTransactionAsync();
+            ModeloVehiculo? modelo = await ObtenerModeloAsync(
+                conexion, transaccion, idModeloVehiculo, bloquear: true);
+
+            if (modelo == null)
+            {
+                return Resultado<Reserva>.Fallo("El modelo no existe.");
             }
 
             if (modelo.UnidadesDisponibles <= 0)
             {
-                return "No quedan unidades disponibles para modificar el modelo.";
+                return Resultado<Reserva>.Fallo("No hay unidades disponibles para reservar.");
             }
 
-            if (string.IsNullOrWhiteSpace(descripcion) ||
-                descripcion.Contains('|') ||
-                descripcion.Contains('\n') ||
-                descripcion.Contains('\r') ||
-                precio <= 0 ||
-                nuevoStock < 0)
+            DateTime ahoraUtc = DateTime.UtcNow;
+            using MySqlCommand insertar = new MySqlCommand(
+                """
+                INSERT INTO reservas
+                    (nombre_usuario, id_modelo_vehiculo, nombre_modelo,
+                     fecha_solicitud_utc, ultima_actualizacion_utc, estado)
+                VALUES
+                    (@usuario, @modelo, @nombre, @fecha, @fecha, @estado)
+                """, conexion, transaccion);
+            insertar.Parameters.AddWithValue("@usuario", nombreUsuario);
+            insertar.Parameters.AddWithValue("@modelo", idModeloVehiculo);
+            insertar.Parameters.AddWithValue("@nombre", modelo.NombreModelo);
+            insertar.Parameters.AddWithValue("@fecha", ahoraUtc);
+            insertar.Parameters.AddWithValue("@estado", EstadoReserva.Pendiente.ToString());
+            await insertar.ExecuteNonQueryAsync();
+
+            int id = checked((int)insertar.LastInsertedId);
+            await RegistrarActividadAsync(
+                conexion, transaccion, nombreUsuario, TipoActividad.ReservaHecha,
+                $"Reserva del modelo {modelo.NombreModelo}");
+            await transaccion.CommitAsync();
+
+            DateTime fechaLocal = ahoraUtc.ToLocalTime();
+            Reserva reserva = new Reserva(
+                id, nombreUsuario, idModeloVehiculo, modelo.NombreModelo,
+                fechaLocal, fechaLocal, EstadoReserva.Pendiente);
+            return Resultado<Reserva>.Exito(reserva);
+        }
+        finally
+        {
+            _semaforo.Release();
+        }
+    }
+
+    public async Task<Resultado<Reserva>> ResolverReservaAsync(int idReserva)
+    {
+        await _semaforo.WaitAsync();
+        try
+        {
+            await using MySqlConnection conexion = await AbrirConexionAsync();
+            await using MySqlTransaction transaccion = await conexion.BeginTransactionAsync();
+            Reserva? reserva = await ObtenerReservaAsync(conexion, transaccion, idReserva);
+
+            if (reserva == null || reserva.Estado != EstadoReserva.Pendiente)
             {
-                return "Los datos nuevos del modelo no son válidos.";
+                return Resultado<Reserva>.Fallo("La reserva no existe o ya no está pendiente.");
             }
 
-            // Solo las confirmadas descuentan unidades del stock.
-            int confirmadas = _reservas.Count(r =>
-                r.IdModeloVehiculo == modelo.Id &&
-                r.Estado == EstadoReserva.Confirmada);
+            ModeloVehiculo? modelo = await ObtenerModeloAsync(
+                conexion, transaccion, reserva.IdModeloVehiculo, bloquear: true);
+            bool confirmar = modelo != null && modelo.UnidadesDisponibles > 0;
+            EstadoReserva estado = confirmar ? EstadoReserva.Confirmada : EstadoReserva.Rechazada;
 
-            // Si cambia el stock, la letra pide que sea MAYOR que las reservas.
-            // Si no cambia, permite modificar únicamente otros datos.
-            if (nuevoStock != modelo.StockInicial &&
-                nuevoStock <= confirmadas)
+            DateTime ahoraUtc = DateTime.UtcNow;
+            await ActualizarReservaAsync(conexion, transaccion, idReserva, estado, ahoraUtc);
+
+            if (confirmar)
             {
-                return
-                    $"El nuevo stock debe ser mayor que las reservas confirmadas ({confirmadas}).";
+                await RegistrarActividadAsync(
+                    conexion, transaccion, reserva.NombreUsuario, TipoActividad.ReservaConfirmada,
+                    $"Reserva #{reserva.Id} del modelo {reserva.NombreModelo} confirmada");
+            }
+            else
+            {
+                string motivo = modelo == null
+                    ? "el modelo ya no existe"
+                    : "sin unidades disponibles";
+                await RegistrarActividadAsync(
+                    conexion, transaccion, reserva.NombreUsuario, TipoActividad.ReservaRechazada,
+                    $"Reserva #{reserva.Id} rechazada: {motivo}");
             }
 
-            return null;
+            await transaccion.CommitAsync();
+            reserva.Estado = estado;
+            reserva.UltimaActualizacion = ahoraUtc.ToLocalTime();
+            return Resultado<Reserva>.Exito(reserva);
+        }
+        finally
+        {
+            _semaforo.Release();
+        }
+    }
+
+    // El timer actual usa este método hasta que se integre la tarea cancelable por reserva.
+    public async Task ProcesarReservasPendientesAsync(TimeSpan tiempoResolucion)
+    {
+        List<int> ids;
+        await _semaforo.WaitAsync();
+        try
+        {
+            await using MySqlConnection conexion = await AbrirConexionAsync();
+            using MySqlCommand comando = new MySqlCommand(
+                """
+                SELECT id FROM reservas
+                WHERE estado = @pendiente AND fecha_solicitud_utc <= @limite
+                ORDER BY fecha_solicitud_utc, id
+                """, conexion);
+            comando.Parameters.AddWithValue("@pendiente", EstadoReserva.Pendiente.ToString());
+            comando.Parameters.AddWithValue("@limite", DateTime.UtcNow - tiempoResolucion);
+            await using MySqlDataReader lector = await comando.ExecuteReaderAsync();
+
+            ids = new List<int>();
+            while (await lector.ReadAsync())
+            {
+                ids.Add(lector.GetInt32(0));
+            }
+        }
+        finally
+        {
+            _semaforo.Release();
         }
 
-        // Vuelve a validar bajo el mismo semáforo que protege la modificación:
-        // el estado pudo cambiar mientras Program guardaba la imagen.
-        public async Task<Resultado<string?>> ModificarModeloVehiculoAsync(
-            int idModeloVehiculo,
-            string descripcion,
-            decimal precio,
-            DateTime fechaEntregaPrometida,
-            int nuevoStock,
-            string nombreImagenNueva,
-            string usuarioSolicitante)
+        foreach (int id in ids)
         {
-            await _semaforo.WaitAsync();
-            try
+            await ResolverReservaAsync(id);
+        }
+    }
+
+    public async Task<Resultado<Reserva>> CancelarReservaAsync(string nombreUsuario, int idReserva)
+    {
+        await _semaforo.WaitAsync();
+        try
+        {
+            await using MySqlConnection conexion = await AbrirConexionAsync();
+            await using MySqlTransaction transaccion = await conexion.BeginTransactionAsync();
+            Reserva? reserva = await ObtenerReservaAsync(
+                conexion, transaccion, idReserva, nombreUsuario);
+
+            if (reserva == null)
             {
-                ModeloVehiculo? modelo = _modelosVehiculo
-                    .FirstOrDefault(m => m.Id == idModeloVehiculo);
+                return Resultado<Reserva>.Fallo(
+                    "No existe una reserva con ese id para tu usuario.");
+            }
 
-                if (modelo == null)
-                {
-                    return Resultado<string?>.Fallo("El modelo de vehículo no existe.");
-                }
+            if (reserva.Estado == EstadoReserva.Rechazada)
+            {
+                return Resultado<Reserva>.Fallo("No se puede cancelar una reserva rechazada.");
+            }
 
-                string? error = ObtenerErrorModificacionSinSemaforo(
+            if (reserva.Estado == EstadoReserva.Cancelada)
+            {
+                return Resultado<Reserva>.Fallo("La reserva ya estaba cancelada.");
+            }
+
+            // Si estaba Confirmada, dejar de contarla devuelve la unidad disponible.
+            // El modelo se bloquea para coordinar con una resolución en otro proceso.
+            if (reserva.Estado == EstadoReserva.Confirmada)
+            {
+                await ObtenerModeloAsync(
+                    conexion, transaccion, reserva.IdModeloVehiculo, bloquear: true);
+            }
+
+            DateTime ahoraUtc = DateTime.UtcNow;
+            await ActualizarReservaAsync(
+                conexion, transaccion, idReserva, EstadoReserva.Cancelada, ahoraUtc);
+            await RegistrarActividadAsync(
+                conexion, transaccion, nombreUsuario, TipoActividad.ReservaCancelada,
+                $"Reserva #{reserva.Id} del modelo {reserva.NombreModelo} cancelada");
+            await transaccion.CommitAsync();
+
+            reserva.Estado = EstadoReserva.Cancelada;
+            reserva.UltimaActualizacion = ahoraUtc.ToLocalTime();
+            return Resultado<Reserva>.Exito(reserva);
+        }
+        finally
+        {
+            _semaforo.Release();
+        }
+    }
+
+    public async Task<bool> TieneReservasActivasAsync(int idModeloVehiculo)
+    {
+        await _semaforo.WaitAsync();
+        try
+        {
+            await using MySqlConnection conexion = await AbrirConexionAsync();
+            return await TieneReservasActivasAsync(conexion, null, idModeloVehiculo);
+        }
+        finally
+        {
+            _semaforo.Release();
+        }
+    }
+
+    public async Task<string?> ObtenerErrorModificacionModeloVehiculoAsync(
+        int idModeloVehiculo, string descripcion, decimal precio,
+        int nuevoStock, string usuarioSolicitante)
+    {
+        await _semaforo.WaitAsync();
+        try
+        {
+            await using MySqlConnection conexion = await AbrirConexionAsync();
+            ModeloVehiculo? modelo = await ObtenerModeloAsync(
+                conexion, null, idModeloVehiculo, bloquear: false);
+            return modelo == null
+                ? "El modelo de vehículo no existe."
+                : ObtenerErrorModificacion(
                     modelo, descripcion, precio, nuevoStock, usuarioSolicitante);
+        }
+        finally
+        {
+            _semaforo.Release();
+        }
+    }
 
-                if (error != null)
-                {
-                    return Resultado<string?>.Fallo(error);
-                }
+    public async Task<Resultado<string?>> ModificarModeloVehiculoAsync(
+        int idModeloVehiculo, string descripcion, decimal precio,
+        DateTime fechaEntregaPrometida, int nuevoStock,
+        string nombreImagenNueva, string usuarioSolicitante)
+    {
+        await _semaforo.WaitAsync();
+        try
+        {
+            await using MySqlConnection conexion = await AbrirConexionAsync();
+            await using MySqlTransaction transaccion = await conexion.BeginTransactionAsync();
+            ModeloVehiculo? modelo = await ObtenerModeloAsync(
+                conexion, transaccion, idModeloVehiculo, bloquear: true);
 
-                string? nombreImagenAnterior = null;
-                int confirmadas = _reservas.Count(r =>
-                    r.IdModeloVehiculo == idModeloVehiculo &&
-                    r.Estado == EstadoReserva.Confirmada);
-
-                modelo.Descripcion = descripcion;
-                modelo.Precio = precio;
-                modelo.FechaEntregaPrometida = fechaEntregaPrometida;
-                modelo.StockInicial = nuevoStock;
-                modelo.UnidadesDisponibles = nuevoStock - confirmadas;
-                modelo.UnidadesReservadas = confirmadas;
-
-                if (!string.IsNullOrWhiteSpace(nombreImagenNueva))
-                {
-                    nombreImagenAnterior = modelo.NombreImagen;
-                    modelo.NombreImagen = nombreImagenNueva;
-                }
-
-                RegistrarActividad(
-                    usuarioSolicitante,
-                    TipoActividad.VehiculoModificado,
-                    $"Modificación del modelo {modelo.NombreModelo}");
-
-                return Resultado<string?>.Exito(nombreImagenAnterior);
-            }
-            finally
+            if (modelo == null)
             {
-                _semaforo.Release();
+                return Resultado<string?>.Fallo("El modelo de vehículo no existe.");
             }
-        }
 
-        // null: modelo inexistente -  vacío: modelo sin imagen.
-        public async Task<string?> ObtenerNombreImagenDeModeloAsync(int idModelo)
-        {
-            await _semaforo.WaitAsync();
-            try
+            string? error = ObtenerErrorModificacion(
+                modelo, descripcion, precio, nuevoStock, usuarioSolicitante);
+            if (error != null)
             {
-                ModeloVehiculo? modelo = _modelosVehiculo
-                    .FirstOrDefault(m => m.Id == idModelo);
-
-                return modelo?.NombreImagen;
+                return Resultado<string?>.Fallo(error);
             }
-            finally
+
+            string? imagenAnterior = null;
+            string imagenActual = modelo.NombreImagen;
+            if (!string.IsNullOrWhiteSpace(nombreImagenNueva))
             {
-                _semaforo.Release();
+                imagenAnterior = imagenActual;
+                imagenActual = nombreImagenNueva;
             }
+
+            using MySqlCommand actualizar = new MySqlCommand(
+                """
+                UPDATE modelos
+                SET descripcion = @descripcion, precio = @precio,
+                    fecha_entrega_prometida = @fecha, stock_inicial = @stock,
+                    nombre_imagen = @imagen
+                WHERE id = @id
+                """, conexion, transaccion);
+            actualizar.Parameters.AddWithValue("@descripcion", descripcion);
+            actualizar.Parameters.AddWithValue("@precio", precio);
+            actualizar.Parameters.AddWithValue("@fecha", fechaEntregaPrometida);
+            actualizar.Parameters.AddWithValue("@stock", nuevoStock);
+            actualizar.Parameters.AddWithValue("@imagen", imagenActual);
+            actualizar.Parameters.AddWithValue("@id", idModeloVehiculo);
+            await actualizar.ExecuteNonQueryAsync();
+
+            await RegistrarActividadAsync(
+                conexion, transaccion, usuarioSolicitante, TipoActividad.VehiculoModificado,
+                $"Modificación del modelo {modelo.NombreModelo}");
+            await transaccion.CommitAsync();
+            return Resultado<string?>.Exito(imagenAnterior);
         }
-        
-        // Da de baja un modelo (CR4). Rechaza la baja si no existe, si el solicitante no está autorizado,
-        // o si tiene reservas Pendientes/Confirmadas asociadas. Devuelve el nombre de imagen a borrar
-        // físicamente del disco para que lo maneje la capa de Program.cs (SR3).
-        public async Task<Resultado<string?>> EliminarModeloVehiculoAsync(
-            int idModeloVehiculo,
-            string usuarioSolicitante)
+        finally
         {
-            await _semaforo.WaitAsync();
-            try
+            _semaforo.Release();
+        }
+    }
+
+    public async Task<string?> ObtenerNombreImagenDeModeloAsync(int idModelo)
+    {
+        await _semaforo.WaitAsync();
+        try
+        {
+            await using MySqlConnection conexion = await AbrirConexionAsync();
+            using MySqlCommand comando = new MySqlCommand(
+                "SELECT nombre_imagen FROM modelos WHERE id = @id", conexion);
+            comando.Parameters.AddWithValue("@id", idModelo);
+            return (string?)await comando.ExecuteScalarAsync();
+        }
+        finally
+        {
+            _semaforo.Release();
+        }
+    }
+
+    public async Task<Resultado<string?>> EliminarModeloVehiculoAsync(
+        int idModeloVehiculo, string usuarioSolicitante)
+    {
+        await _semaforo.WaitAsync();
+        try
+        {
+            await using MySqlConnection conexion = await AbrirConexionAsync();
+            await using MySqlTransaction transaccion = await conexion.BeginTransactionAsync();
+            ModeloVehiculo? modelo = await ObtenerModeloAsync(
+                conexion, transaccion, idModeloVehiculo, bloquear: true);
+
+            if (modelo == null)
             {
-                ModeloVehiculo? modelo = _modelosVehiculo.FirstOrDefault(m => m.Id == idModeloVehiculo);
-
-                if (modelo == null)
-                {
-                    return Resultado<string?>.Fallo("El modelo de vehículo no existe.");
-                }
-
-                if (!EsCreador(modelo, usuarioSolicitante))
-                {
-                    return Resultado<string?>.Fallo("Solo el usuario que creó el modelo puede eliminarlo.");
-                }
-
-                if (TieneReservasActivasSinSemaforo(idModeloVehiculo))
-                {
-                    return Resultado<string?>.Fallo("No se puede eliminar el modelo: existen reservas activas asociadas.");
-                }
-
-                string nombreImagenBorrar = modelo.NombreImagen;
-                _modelosVehiculo.Remove(modelo);
-
-                RegistrarActividad(usuarioSolicitante, TipoActividad.VehiculoEliminado,
-                    $"Baja del modelo {modelo.NombreModelo}");
-
-                return Resultado<string?>.Exito(nombreImagenBorrar);
+                return Resultado<string?>.Fallo("El modelo de vehículo no existe.");
             }
-            finally
+
+            if (modelo.CreadoPorUsuario != usuarioSolicitante)
             {
-                _semaforo.Release();
+                return Resultado<string?>.Fallo(
+                    "Solo el usuario que creó el modelo puede eliminarlo.");
             }
+
+            if (await TieneReservasActivasAsync(conexion, transaccion, idModeloVehiculo))
+            {
+                return Resultado<string?>.Fallo(
+                    "No se puede eliminar el modelo: existen reservas activas asociadas.");
+            }
+
+            // Las reservas Canceladas/Rechazadas retienen id y nombre históricos.
+            using MySqlCommand borrar = new MySqlCommand(
+                "DELETE FROM modelos WHERE id = @id", conexion, transaccion);
+            borrar.Parameters.AddWithValue("@id", idModeloVehiculo);
+            await borrar.ExecuteNonQueryAsync();
+
+            await RegistrarActividadAsync(
+                conexion, transaccion, usuarioSolicitante, TipoActividad.VehiculoEliminado,
+                $"Baja del modelo {modelo.NombreModelo}");
+            await transaccion.CommitAsync();
+            return Resultado<string?>.Exito(modelo.NombreImagen);
+        }
+        finally
+        {
+            _semaforo.Release();
+        }
+    }
+
+    private const string ConsultaModelos =
+        """
+        SELECT m.id, m.nombre_modelo, m.descripcion, m.precio,
+               m.fecha_entrega_prometida, m.stock_inicial, m.nombre_imagen,
+               m.creado_por_usuario,
+               (SELECT COUNT(*) FROM reservas r
+                WHERE r.id_modelo_vehiculo = m.id AND r.estado = 'Confirmada') AS confirmadas
+        FROM modelos m
+        """;
+
+    private static async Task<ModeloVehiculo?> ObtenerModeloAsync(
+        MySqlConnection conexion, MySqlTransaction? transaccion,
+        int id, bool bloquear)
+    {
+        string sql = ConsultaModelos + " WHERE m.id = @id" +
+                     (bloquear ? " FOR UPDATE" : string.Empty);
+        using MySqlCommand comando = new MySqlCommand(sql, conexion, transaccion);
+        comando.Parameters.AddWithValue("@id", id);
+        await using MySqlDataReader lector = await comando.ExecuteReaderAsync();
+        return await lector.ReadAsync() ? LeerModelo(lector) : null;
+    }
+
+    private static ModeloVehiculo LeerModelo(MySqlDataReader lector)
+    {
+        int stock = lector.GetInt32(5);
+        int confirmadas = checked((int)lector.GetInt64(8));
+        return new ModeloVehiculo(
+            lector.GetInt32(0), lector.GetString(1), lector.GetString(2),
+            lector.GetDecimal(3), lector.GetDateTime(4), stock,
+            stock - confirmadas, confirmadas,
+            lector.GetString(6), lector.GetString(7));
+    }
+
+    private static async Task<Reserva?> ObtenerReservaAsync(
+        MySqlConnection conexion, MySqlTransaction transaccion,
+        int id, string? nombreUsuario = null)
+    {
+        string sql =
+            """
+            SELECT id, nombre_usuario, id_modelo_vehiculo, nombre_modelo,
+                   fecha_solicitud_utc, ultima_actualizacion_utc, estado
+            FROM reservas
+            WHERE id = @id
+            """;
+        if (nombreUsuario != null)
+        {
+            sql += " AND nombre_usuario = @usuario";
         }
 
-        // Asume que quien la llama ya tiene el semáforo tomado (lee el creador de la lista).
-        private static bool EsCreador(ModeloVehiculo modelo, string usuarioSolicitante)
+        sql += " FOR UPDATE";
+        using MySqlCommand comando = new MySqlCommand(sql, conexion, transaccion);
+        comando.Parameters.AddWithValue("@id", id);
+        if (nombreUsuario != null)
         {
-            return modelo.CreadoPorUsuario == usuarioSolicitante;
+            comando.Parameters.AddWithValue("@usuario", nombreUsuario);
         }
 
-        // Asume que quien la llama ya tiene el semáforo tomado.
-        private void RegistrarActividad(string nombreUsuario, TipoActividad tipo, string detalle)
+        await using MySqlDataReader lector = await comando.ExecuteReaderAsync();
+        return await lector.ReadAsync() ? LeerReserva(lector) : null;
+    }
+
+    private static Reserva LeerReserva(MySqlDataReader lector)
+    {
+        return new Reserva(
+            lector.GetInt32(0), lector.GetString(1), lector.GetInt32(2),
+            lector.GetString(3), DesdeUtc(lector.GetDateTime(4)),
+            DesdeUtc(lector.GetDateTime(5)),
+            Enum.Parse<EstadoReserva>(lector.GetString(6)));
+    }
+
+    private static async Task<bool> TieneReservasActivasAsync(
+        MySqlConnection conexion, MySqlTransaction? transaccion, int idModelo)
+    {
+        using MySqlCommand comando = new MySqlCommand(
+            """
+            SELECT 1 FROM reservas
+            WHERE id_modelo_vehiculo = @id AND estado IN ('Pendiente', 'Confirmada')
+            LIMIT 1
+            """, conexion, transaccion);
+        comando.Parameters.AddWithValue("@id", idModelo);
+        return await comando.ExecuteScalarAsync() != null;
+    }
+
+    private static string? ObtenerErrorModificacion(
+        ModeloVehiculo modelo, string descripcion, decimal precio,
+        int nuevoStock, string usuarioSolicitante)
+    {
+        if (modelo.CreadoPorUsuario != usuarioSolicitante)
         {
-            int idHistorial = _proximoIdActividad++;
-            _historialActividades.Add(new ActividadHistorial(idHistorial, nombreUsuario, tipo, detalle, DateTime.Now));
+            return "Solo el creador puede modificar este modelo.";
         }
 
-        private static ModeloVehiculo CopiarModelo(ModeloVehiculo modelo)
+        if (modelo.UnidadesDisponibles <= 0)
         {
-            return new ModeloVehiculo(
-                modelo.Id,
-                modelo.NombreModelo,
-                modelo.Descripcion,
-                modelo.Precio,
-                modelo.FechaEntregaPrometida,
-                modelo.StockInicial,
-                modelo.UnidadesDisponibles,
-                modelo.UnidadesReservadas,
-                modelo.NombreImagen,
-                modelo.CreadoPorUsuario);
+            return "No quedan unidades disponibles para modificar el modelo.";
         }
 
-        private static Reserva CopiarReserva(Reserva reserva)
+        if (string.IsNullOrWhiteSpace(descripcion) ||
+            descripcion.Contains('|') || descripcion.Contains('\n') ||
+            descripcion.Contains('\r') || precio <= 0 || nuevoStock < 0)
         {
-            return new Reserva(
-                reserva.Id,
-                reserva.NombreUsuario,
-                reserva.IdModeloVehiculo,
-                reserva.NombreModelo,
-                reserva.FechaSolicitud,
-                reserva.UltimaActualizacion,
-                reserva.Estado);
+            return "Los datos nuevos del modelo no son válidos.";
         }
+
+        if (nuevoStock != modelo.StockInicial &&
+            nuevoStock <= modelo.UnidadesReservadas)
+        {
+            return $"El nuevo stock debe ser mayor que las reservas confirmadas ({modelo.UnidadesReservadas}).";
+        }
+
+        return null;
+    }
+
+    private static async Task ActualizarReservaAsync(
+        MySqlConnection conexion, MySqlTransaction transaccion,
+        int id, EstadoReserva estado, DateTime ahoraUtc)
+    {
+        using MySqlCommand comando = new MySqlCommand(
+            """
+            UPDATE reservas
+            SET estado = @estado, ultima_actualizacion_utc = @fecha
+            WHERE id = @id
+            """, conexion, transaccion);
+        comando.Parameters.AddWithValue("@estado", estado.ToString());
+        comando.Parameters.AddWithValue("@fecha", ahoraUtc);
+        comando.Parameters.AddWithValue("@id", id);
+        await comando.ExecuteNonQueryAsync();
+    }
+
+    private static async Task RegistrarActividadAsync(
+        MySqlConnection conexion, MySqlTransaction transaccion,
+        string nombreUsuario, TipoActividad tipo, string detalle)
+    {
+        using MySqlCommand comando = new MySqlCommand(
+            """
+            INSERT INTO historial_actividades
+                (nombre_usuario, tipo_actividad, detalle, fecha_hora_utc)
+            VALUES (@usuario, @tipo, @detalle, @fecha)
+            """, conexion, transaccion);
+        comando.Parameters.AddWithValue("@usuario", nombreUsuario);
+        comando.Parameters.AddWithValue("@tipo", tipo.ToString());
+        comando.Parameters.AddWithValue("@detalle", detalle);
+        comando.Parameters.AddWithValue("@fecha", DateTime.UtcNow);
+        await comando.ExecuteNonQueryAsync();
+    }
+
+    private static DateTime DesdeUtc(DateTime valor)
+    {
+        return DateTime.SpecifyKind(valor, DateTimeKind.Utc).ToLocalTime();
     }
 }

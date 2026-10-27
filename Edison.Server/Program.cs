@@ -10,6 +10,7 @@ using System.Text;
 using Edison.Network;
 using Edison.Network.Entities;
 using Edison.Server.Modulos;
+using MySqlConnector;
 
 namespace Edison.Server;
 
@@ -42,6 +43,21 @@ class Server
         catch (ConfigurationErrorsException ex)
         {
             Console.WriteLine($"Error de configuración, el servidor no se inicia: {ex.Message}");
+            return;
+        }
+
+        try
+        {
+            await DbContext.VerificarConexionAsync();
+        }
+        catch (ConfigurationErrorsException ex)
+        {
+            Console.WriteLine($"Error de configuración de la base, el servidor no se inicia: {ex.Message}");
+            return;
+        }
+        catch (MySqlException ex)
+        {
+            Console.WriteLine($"No se pudo acceder a la base de datos: {ex.Message}");
             return;
         }
 
