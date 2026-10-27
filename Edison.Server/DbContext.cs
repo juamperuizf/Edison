@@ -4,7 +4,7 @@ using MySqlConnector;
 
 namespace Edison.Server;
 
-// Conserva el contrato que consumen los handlers. Cada operación abre su propia conexión;
+// Conserva el contrato que consumen los handlers. Cada operación abre su propia conexión
 // el pool del driver evita compartir una conexión abierta entre tareas.
 public sealed class DbContext
 {
