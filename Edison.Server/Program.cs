@@ -97,18 +97,30 @@ class Server
 
         // Si el proceso terminó entre el commit de una confirmación y la escritura
         // del archivo, reconstruimos el comprobante desde los datos persistidos.
+        int confirmadasRevisadas = 0;
+
         foreach (Reserva confirmada in await DbContext.Instance.ObtenerReservasConfirmadasAsync())
+        {
             await comprobantes.GenerarAsync(confirmada);
+            confirmadasRevisadas++;
+        }
 
         // Las reservas Pendientes sobreviven en MySQL. Al arrancar, se programa el tiempo
         // que les falte desde la solicitud original, o se resuelven enseguida si ya vencieron.
         DateTime ahora = DateTime.Now;
+        int pendientesReprogramadas = 0;
 
         foreach (Reserva pendiente in await DbContext.Instance.ObtenerReservasPendientesAsync())
         {
             TimeSpan espera = pendiente.FechaSolicitud + tiempoResolucion - ahora;
             reservasPendientes.Programar(pendiente.Id, espera < TimeSpan.Zero ? TimeSpan.Zero : espera);
+            pendientesReprogramadas++;
         }
+
+        // GenerarAsync no informa si escribió el archivo, por eso se cuentan las Confirmadas revisadas.
+        Console.WriteLine(
+            $"Reservas pendientes reprogramadas: {pendientesReprogramadas}. " +
+            $"Confirmadas revisadas para comprobantes: {confirmadasRevisadas}.");
 
         // Consola que permite un cierre controlado del servidor (SR4). Console.ReadLine bloquea y
         // .NET no tiene lectura asincrónica real de consola, así que se ejecuta en el pool de hilos
