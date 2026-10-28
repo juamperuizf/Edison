@@ -655,9 +655,24 @@ public sealed class DbContext
         int confirmadas = checked((int)lector.GetInt64(8));
         return new ModeloVehiculo(
             lector.GetInt32(0), lector.GetString(1), lector.GetString(2),
-            lector.GetDecimal(3), lector.GetDateTime(4), stock,
+            LeerPrecio(lector, 3), lector.GetDateTime(4), stock,
             stock - confirmadas, confirmadas,
             lector.GetString(6), lector.GetString(7));
+    }
+
+    // La columna es DECIMAL(58,28) y el valor llega con escala 28 (25000.5000…0).
+    // Se quitan los ceros a la derecha bajando la escala solo mientras el valor no cambia.
+    private static decimal LeerPrecio(MySqlDataReader lector, int columna)
+    {
+        decimal precio = lector.GetDecimal(columna);
+
+        while (precio.Scale > 0 &&
+               decimal.Round(precio, precio.Scale - 1) == precio)
+        {
+            precio = decimal.Round(precio, precio.Scale - 1);
+        }
+
+        return precio;
     }
 
     private static async Task<Reserva?> ObtenerReservaAsync(
