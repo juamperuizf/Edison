@@ -1,0 +1,62 @@
+services:
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?Defini DB_ROOT_PASSWORD en .env}
+      MYSQL_DATABASE: edison
+      MYSQL_USER: edison
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Defini DB_PASSWORD en .env}
+    ports:
+      - "127.0.0.1:${HOST_DB_PORT:-3307}:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./db/init.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql -h 127.0.0.1 -u \"$$MYSQL_USER\" \"$$MYSQL_DATABASE\" -e 'SELECT 1' >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 30s
+
+  servidor:
+    build:
+      context: .
+      dockerfile: Edison.Server/Dockerfile
+    environment:
+      ServerIp: 0.0.0.0
+      ServerPort: 8000
+      TiempoReservaSegundos: ${RESERVA_SEGUNDOS:-10}
+      ImagesPath: /data/imagenes
+      ComprobantesPath: /data/comprobantes
+      DbConnectionString: "Server=db;Port=3306;Database=edison;User ID=edison;Password=${DB_PASSWORD:?Defini DB_PASSWORD en .env}"
+      TZ: America/Montevideo
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${HOST_SERVER_PORT:-8000}:8000"
+    volumes:
+      - ./data/imagenes:/data/imagenes
+      - ./data/comprobantes:/data/comprobantes
+
+  cliente:
+    profiles: [cliente]
+    build:
+      context: .
+      dockerfile: Edison.Client/Dockerfile
+    environment:
+      LocalIp: 0.0.0.0
+      LocalPort: 0
+      ServerIp: servidor
+      ServerPort: 8000
+      TZ: America/Montevideo
+    stdin_open: true
+    tty: true
+    depends_on:
+      - servidor
+    volumes:
+      - ./data/descargas:/data/descargas
+      - ./data/subidas:/data/subidas
+
+volumes:
+  mysql_data:

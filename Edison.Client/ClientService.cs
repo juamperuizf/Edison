@@ -10,36 +10,38 @@ namespace Edison.Client;
 
 public class ClientService
 {
-    private readonly Socket _socket;
+    // Un solo stream para toda la conexión. Es el del TcpClient, que lo cierra
+    // Program al salir.
+    private readonly NetworkStream _stream;
 
-    public ClientService(Socket socket)
+    public ClientService(NetworkStream stream)
     {
-        _socket = socket;
+        _stream = stream;
     }
 
     // Payload: usuario|contraseña
-    public void Registrar(string nombreUsuario, string contrasena)
+    public async Task RegistrarAsync(string nombreUsuario, string contrasena)
     {
         string credenciales =
             nombreUsuario + ProtocolConstants.SEPARATOR + contrasena;
 
         byte[] datos = Encoding.UTF8.GetBytes(credenciales);
 
-        EnviarSolicitud(
+        await EnviarSolicitudAsync(
             ProtocolConstants.CMD_REGISTRO_USUARIO,
             datos);
     }
 
     // Payload: usuario|contraseña. Devuelve el nombre de usuario que confirma
     // el servidor: la contraseña nunca vuelve en la respuesta.
-    public string Login(string nombreUsuario, string contrasena)
+    public async Task<string> LoginAsync(string nombreUsuario, string contrasena)
     {
         string credenciales =
             nombreUsuario + ProtocolConstants.SEPARATOR + contrasena;
 
         byte[] datos = Encoding.UTF8.GetBytes(credenciales);
 
-        Frame respuesta = EnviarSolicitud(
+        Frame respuesta = await EnviarSolicitudAsync(
             ProtocolConstants.CMD_LOGIN,
             datos);
 
@@ -47,16 +49,16 @@ public class ClientService
     }
 
     // Sin payload. Cierra la sesión de esta conexión en el servidor.
-    public void Logout()
+    public async Task LogoutAsync()
     {
-        EnviarSolicitud(
+        await EnviarSolicitudAsync(
             ProtocolConstants.CMD_LOGOUT,
             Array.Empty<byte>());
     }
 
-    public List<ModeloVehiculo> ListarVehiculos()
+    public async Task<List<ModeloVehiculo>> ListarVehiculosAsync()
     {
-        Frame respuesta = EnviarSolicitud(
+        Frame respuesta = await EnviarSolicitudAsync(
             ProtocolConstants.CMD_LISTAR_VEHICULOS,
             Array.Empty<byte>());
 
@@ -85,12 +87,12 @@ public class ClientService
 
     // Payload: idModelo. Devuelve la reserva recién creada, en estado Pendiente:
     // el servidor la confirma o la rechaza después, en segundo plano.
-    public Reserva Reservar(int idModelo)
+    public async Task<Reserva> ReservarAsync(int idModelo)
     {
         byte[] datos = Encoding.UTF8.GetBytes(
             idModelo.ToString(CultureInfo.InvariantCulture));
 
-        Frame respuesta = EnviarSolicitud(
+        Frame respuesta = await EnviarSolicitudAsync(
             ProtocolConstants.CMD_RESERVAR,
             datos);
 
@@ -101,12 +103,12 @@ public class ClientService
     }
 
     // Payload: idReserva. Devuelve la reserva ya en estado Cancelada.
-    public Reserva CancelarReserva(int idReserva)
+    public async Task<Reserva> CancelarReservaAsync(int idReserva)
     {
         byte[] datos = Encoding.UTF8.GetBytes(
             idReserva.ToString(CultureInfo.InvariantCulture));
 
-        Frame respuesta = EnviarSolicitud(
+        Frame respuesta = await EnviarSolicitudAsync(
             ProtocolConstants.CMD_CANCELAR_RESERVA,
             datos);
 
@@ -116,9 +118,9 @@ public class ClientService
         return Reserva.Deserialize(reservaSerializada);
     }
     
-    public List<ActividadHistorial> MiHistorial()
+    public async Task<List<ActividadHistorial>> MiHistorialAsync()
     {
-        Frame respuesta = EnviarSolicitud(
+        Frame respuesta = await EnviarSolicitudAsync(
             ProtocolConstants.CMD_HISTORIAL,
             Array.Empty<byte>());
 
@@ -144,9 +146,9 @@ public class ClientService
     }
     
     // Sin payload. Respuesta: una reserva serializada por línea, o vacío si no hay.
-    public List<Reserva> MisReservas()
+    public async Task<List<Reserva>> MisReservasAsync()
     {
-        Frame respuesta = EnviarSolicitud(
+        Frame respuesta = await EnviarSolicitudAsync(
             ProtocolConstants.CMD_MIS_RESERVAS,
             Array.Empty<byte>());
 
@@ -172,25 +174,14 @@ public class ClientService
         return reservas;
     }
 
-    public ModeloVehiculo AltaVehiculo(
+    public async Task<ModeloVehiculo> AltaVehiculoAsync(
         ModeloVehiculo modelo,
-        byte[] imagen)
+        string? rutaImagen)
     {
         byte[] metadata = Encoding.UTF8.GetBytes(modelo.Serialize());
-        byte[] largoMetadata = BitConverter.GetBytes(metadata.Length);
-
-        byte[] datos = new byte[
-            largoMetadata.Length + metadata.Length + imagen.Length];
-
-        largoMetadata.CopyTo(datos, 0);
-
-        metadata.CopyTo(datos, largoMetadata.Length);
-
-        imagen.CopyTo(datos, largoMetadata.Length + metadata.Length);
-
-        Frame respuesta = EnviarSolicitud(
+        Frame respuesta = await EnviarSolicitudConImagenAsync(
             ProtocolConstants.CMD_ALTA_VEHICULO,
-            datos);
+            metadata, rutaImagen);
 
         string modeloSerializado =
             Encoding.UTF8.GetString(respuesta.Data);
@@ -200,14 +191,14 @@ public class ClientService
     
     // Payload: [4 bytes de largo de metadata][metadata UTF-8][bytes de imagen].
 // Metadata: Id|Descripcion|Precio|FechaEntrega|Stock|NombreImagenNueva
-    public void ModificarVehiculo(
+    public async Task ModificarVehiculoAsync(
         int idModelo,
         string descripcion,
         decimal precio,
         DateTime fechaEntrega,
         int nuevoStock,
         string nombreImagenNueva,
-        byte[] imagenNueva)
+        string? rutaImagenNueva)
     {
         string textoMetadata = string.Join(
             ProtocolConstants.SEPARATOR.ToString(),
@@ -219,39 +210,58 @@ public class ClientService
             nombreImagenNueva);
 
         byte[] metadata = Encoding.UTF8.GetBytes(textoMetadata);
-        byte[] largoMetadata = BitConverter.GetBytes(metadata.Length);
+        await EnviarSolicitudConImagenAsync(
+            ProtocolConstants.CMD_MODIFICAR_VEHICULO, metadata, rutaImagenNueva);
+    }
 
-        byte[] datos = new byte[
-            largoMetadata.Length + metadata.Length + imagenNueva.Length];
+    private async Task<Frame> EnviarSolicitudConImagenAsync(
+        short comando, byte[] metadata, string? rutaImagen)
+    {
+        await using FileStream? imagen = rutaImagen == null ? null :
+            new FileStream(rutaImagen, FileMode.Open, FileAccess.Read,
+                FileShare.Read, StreamTransfer.BLOCK_SIZE, useAsync: true);
 
-        largoMetadata.CopyTo(datos, 0);
-        metadata.CopyTo(datos, largoMetadata.Length);
-        imagenNueva.CopyTo(datos, largoMetadata.Length + metadata.Length);
+        long largoImagen = imagen?.Length ?? 0;
+        long largoDatos = sizeof(int) + metadata.Length + largoImagen;
+        if (largoDatos > ProtocolConstants.MAX_DATA_LENGTH)
+            throw new InvalidOperationException("La imagen supera el tamaño permitido por el protocolo.");
 
-        EnviarSolicitud(ProtocolConstants.CMD_MODIFICAR_VEHICULO, datos);
+        await Frame.SendHeaderAsync(_stream, ProtocolConstants.REQ, comando, largoDatos);
+        var helper = new NetworkDataHelper(_stream);
+        await helper.SendAsync(BitConverter.GetBytes(metadata.Length));
+        await helper.SendAsync(metadata);
+        if (imagen != null)
+            await StreamTransfer.CopyExactlyAsync(imagen, _stream, largoImagen);
+
+        return await RecibirRespuestaAsync(comando);
     }
 
     // Payload: ID del modelo. El usuario se obtiene de la sesión en el servidor.
-    public void EliminarVehiculo(int idModelo)
+    public async Task EliminarVehiculoAsync(int idModelo)
     {
         byte[] datos = Encoding.UTF8.GetBytes(
             idModelo.ToString(CultureInfo.InvariantCulture));
 
-        EnviarSolicitud(
+        await EnviarSolicitudAsync(
             ProtocolConstants.CMD_ELIMINAR_VEHICULO,
             datos);
     }
     
-    private Frame EnviarSolicitud(short comando, byte[] datos)
+    private async Task<Frame> EnviarSolicitudAsync(short comando, byte[] datos)
     {
         Frame solicitud = new Frame(
             ProtocolConstants.REQ,
             comando,
             datos);
 
-        solicitud.Send(_socket);
+        await solicitud.SendAsync(_stream);
 
-        Frame respuesta = Frame.Receive(_socket);
+        return await RecibirRespuestaAsync(comando);
+    }
+
+    private async Task<Frame> RecibirRespuestaAsync(short comando)
+    {
+        Frame respuesta = await Frame.ReceiveAsync(_stream);
 
         if (respuesta.Header != ProtocolConstants.RES)
         {
@@ -318,46 +328,77 @@ public class ClientService
         return true;
     }
     
-    // Devuelve el nombre actual del archivo y sus bytes.
-    public (string NombreArchivo, byte[] Datos) DescargarImagen(int idModelo)
+    // Recibe la respuesta por bloques y publica el archivo solo cuando llegó completo.
+    public async Task<string> DescargarImagenAsync(int idModelo, string carpeta)
     {
         byte[] pedido = Encoding.UTF8.GetBytes(
             idModelo.ToString(CultureInfo.InvariantCulture));
 
-        Frame respuesta = EnviarSolicitud(
-            ProtocolConstants.CMD_DESCARGAR_IMAGEN,
-            pedido);
+        await new Frame(ProtocolConstants.REQ,
+            ProtocolConstants.CMD_DESCARGAR_IMAGEN, pedido).SendAsync(_stream);
 
-        byte[] datos = respuesta.Data;
+        FrameHeader header = await Frame.ReceiveHeaderAsync(_stream);
+        if (header.Header != ProtocolConstants.RES ||
+            header.Cmd != ProtocolConstants.CMD_DESCARGAR_IMAGEN)
+            throw new InvalidDataException("Respuesta de imagen inválida.");
+        if (header.DataLength < 3)
+            throw new InvalidDataException("Respuesta de imagen incompleta.");
 
-        if (datos.Length < sizeof(int))
+        var helper = new NetworkDataHelper(_stream);
+        string estado = Encoding.UTF8.GetString(await helper.ReceiveAsync(3));
+        if (estado == "ER|")
         {
-            throw new InvalidDataException(
-                "Falta el largo del nombre de la imagen.");
+            string mensaje = Encoding.UTF8.GetString(
+                await helper.ReceiveAsync(header.DataLength - 3));
+            throw new InvalidOperationException(mensaje);
         }
+        if (estado != "OK|" || header.DataLength < 3 + sizeof(int))
+            throw new InvalidDataException("Estado de imagen inválido.");
 
-        int largoNombre = BitConverter.ToInt32(datos, 0);
+        int largoNombre = BitConverter.ToInt32(
+            await helper.ReceiveAsync(sizeof(int)), 0);
+        if (largoNombre <= 0 || largoNombre > 255 ||
+            largoNombre > header.DataLength - 3 - sizeof(int))
+            throw new InvalidDataException("El largo del nombre de la imagen no es válido.");
 
-        if (largoNombre <= 0 || largoNombre > datos.Length - sizeof(int))
+        string nombreArchivo = Encoding.UTF8.GetString(await helper.ReceiveAsync(largoNombre));
+        string extension = Path.GetExtension(nombreArchivo).ToLowerInvariant();
+        if (extension != ".jpg" && extension != ".jpeg" && extension != ".png")
+            throw new InvalidDataException("El servidor indicó una extensión de imagen no válida.");
+
+        int largoImagen = header.DataLength - 3 - sizeof(int) - largoNombre;
+        if (largoImagen <= 0)
+            throw new InvalidDataException("El servidor envió una imagen vacía.");
+
+        string nombreSalida = $"vehiculo-{idModelo}-{Guid.NewGuid():N}{extension}";
+        string rutaSalida = Path.Combine(carpeta, nombreSalida);
+        string temporal = rutaSalida + ".part";
+
+        try
         {
-            throw new InvalidDataException(
-                "El largo del nombre de la imagen no es válido.");
+            await using (FileStream archivo = new FileStream(temporal, FileMode.CreateNew,
+                             FileAccess.Write, FileShare.None, StreamTransfer.BLOCK_SIZE, useAsync: true))
+            {
+                await StreamTransfer.CopyExactlyAsync(_stream, archivo, largoImagen);
+            }
+
+            File.Move(temporal, rutaSalida);
+            return rutaSalida;
         }
-
-        string nombreArchivo = Encoding.UTF8.GetString(
-            datos, sizeof(int), largoNombre);
-
-        int inicioImagen = sizeof(int) + largoNombre;
-        byte[] imagen = new byte[datos.Length - inicioImagen];
-
-        if (imagen.Length == 0)
+        finally
         {
-            throw new InvalidDataException(
-                "El servidor envió una imagen vacía.");
+            try
+            {
+                File.Delete(temporal);
+            }
+            catch (IOException ex)
+            {
+                Console.WriteLine($"No se pudo borrar la descarga incompleta: {ex.Message}");
+            }
+            catch (UnauthorizedAccessException ex)
+            {
+                Console.WriteLine($"Sin permiso para borrar la descarga incompleta: {ex.Message}");
+            }
         }
-
-        Array.Copy(datos, inicioImagen, imagen, 0, imagen.Length);
-
-        return (nombreArchivo, imagen);
     }
 }

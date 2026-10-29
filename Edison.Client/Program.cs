@@ -8,9 +8,9 @@ namespace Edison.Client;
 
 class Program
 {
-    static void Main(string[] args)
+    static async Task Main(string[] args)
     {
-        Socket? clientSocket = null;
+        TcpClient? tcpClient = null;
 
         try
         {
@@ -22,14 +22,21 @@ class Program
 
             string ipPorDefecto = SettingsManager.Read(ConfigKeys.ServerIp);
 
-            Console.Write($"IP del servidor (Enter para usar {ipPorDefecto}): ");
+            Console.Write($"IP o nombre del servidor (Enter para usar {ipPorDefecto}): ");
             string? ipIngresada = Console.ReadLine();
 
             string ipServidor = string.IsNullOrWhiteSpace(ipIngresada)
                 ? ipPorDefecto
                 : ipIngresada.Trim();
 
-            IPAddress remoteIp = IPAddress.Parse(ipServidor);
+            IPAddress? remoteIp = Dns.GetHostAddresses(ipServidor)
+                .FirstOrDefault(ip => ip.AddressFamily == AddressFamily.InterNetwork);
+
+            if (remoteIp == null)
+            {
+                throw new ConfigurationErrorsException(
+                    $"No se encontró una dirección IPv4 para '{ipServidor}'.");
+            }
             
             int remotePort =
                 int.Parse(SettingsManager.Read(ConfigKeys.ServerPort));
@@ -46,8 +53,7 @@ class Program
                     "ServerPort debe estar entre 1 y 65535.");
             }
 
-            if (localIp.AddressFamily != AddressFamily.InterNetwork ||
-                remoteIp.AddressFamily != AddressFamily.InterNetwork)
+            if (localIp.AddressFamily != AddressFamily.InterNetwork)
             {
                 throw new ConfigurationErrorsException(
                     "Las direcciones configuradas deben ser IPv4.");
@@ -59,25 +65,23 @@ class Program
             IPEndPoint remoteEndPoint =
                 new IPEndPoint(remoteIp, remotePort);
 
-            clientSocket = new Socket(
-                AddressFamily.InterNetwork,
-                SocketType.Stream,
-                ProtocolType.Tcp);
-
-            clientSocket.Bind(localEndPoint);
+            // El constructor con el endpoint local hace el Bind a LocalIp:LocalPort,
+            // igual que antes con el Socket.
+            tcpClient = new TcpClient(localEndPoint);
 
             Console.WriteLine(
-                $"Cliente asociado a: {clientSocket.LocalEndPoint}");
+                $"Cliente asociado a: {tcpClient.Client.LocalEndPoint}");
 
-            clientSocket.Connect(remoteEndPoint);
+            await tcpClient.ConnectAsync(remoteEndPoint);
 
             Console.WriteLine(
                 $"Cliente conectado a: {remoteEndPoint}");
 
-            ClientService servicio = new ClientService(clientSocket);
+            // Un solo stream para toda la conexión; lo cierra el TcpClient al salir.
+            ClientService servicio = new ClientService(tcpClient.GetStream());
             ClientUI ui = new ClientUI(servicio);
 
-            ui.Ejecutar();
+            await ui.EjecutarAsync();
         }
         catch (ConfigurationErrorsException ex)
         {
@@ -103,7 +107,7 @@ class Program
         {
             Console.WriteLine($"Error de comunicación: {ex.Message}");
         }
-        catch (OperationCanceledException ex)
+        catch (VolverAlMenuException ex)
         {
             Console.WriteLine(ex.Message);
         }
@@ -113,9 +117,9 @@ class Program
         }
         finally
         {
-            if (clientSocket != null)
+            if (tcpClient != null)
             {
-                NetworkHelper.CerrarSocket(clientSocket);
+                tcpClient.Close();
             }
         }
 

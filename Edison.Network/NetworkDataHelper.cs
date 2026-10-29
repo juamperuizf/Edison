@@ -1,50 +1,69 @@
+using System.IO;
 using System.Net.Sockets;
 
 namespace Edison.Network
 {
-    // Helper de sockets: garantiza el envío/recepción completa de un buffer,
-    // acumulando el offset en un bucle mientras el socket entregue los datos de a partes.
+    // Helper de red: garantiza el envío/recepción completa de un buffer sobre el NetworkStream
+    // de la conexión, sin bloquear un hilo mientras se espera a la red.
     public class NetworkDataHelper
     {
-        private readonly Socket _socket;
+        private readonly NetworkStream _stream;
 
-        public NetworkDataHelper(Socket socket)
+        public NetworkDataHelper(NetworkStream stream)
         {
-            _socket = socket;
+            _stream = stream;
         }
 
-        public void Send(byte[] data)
+        public async Task SendAsync(byte[] data, CancellationToken cancellationToken = default)
         {
-            int offset = 0;
-            int size = data.Length;
-
-            while (offset < size)
+            try
             {
-                int sent = _socket.Send(data, offset, size - offset, SocketFlags.None);
-
-                if (sent == 0)
-                    throw new SocketException();
-
-                offset += sent;
+                // A diferencia de Socket.Send, WriteAsync no termina hasta escribir todos los
+                // bytes (o lanza), así que no hace falta el bucle con offset.
+                await _stream.WriteAsync(data, 0, data.Length, cancellationToken);
+            }
+            catch (IOException ex) when (ex.InnerException is SocketException socketEx)
+            {
+                throw TraducirErrorDeRed(socketEx);
             }
         }
 
-        public byte[] Receive(int length)
+        public async Task<byte[]> ReceiveAsync(int length, CancellationToken cancellationToken = default)
         {
             byte[] response = new byte[length];
             int offset = 0;
 
-            while (offset < length)
+            try
             {
-                int received = _socket.Receive(response, offset, length - offset, SocketFlags.None);
+                // ReadAsync puede devolver menos bytes de los pedidos: se acumula el offset
+                // hasta completar length.
+                while (offset < length)
+                {
+                    int received = await _stream.ReadAsync(
+                        response, offset, length - offset, cancellationToken);
 
-                if (received == 0)
-                    throw new SocketException();
+                    // 0 bytes significa que el otro extremo cerró la conexión
+                    if (received == 0)
+                        throw new SocketException();
 
-                offset += received;
+                    offset += received;
+                }
+            }
+            catch (IOException ex) when (ex.InnerException is SocketException socketEx)
+            {
+                throw TraducirErrorDeRed(socketEx);
             }
 
             return response;
+        }
+
+        // NetworkStream envuelve las fallas de red en una IOException con la SocketException
+        // adentro. Se vuelve a lanzar como SocketException, igual que con Socket.Send/Receive,
+        // porque el servidor atrapa IOException como error de disco en varios handlers y un
+        // corte de red no se puede confundir con eso.
+        private static SocketException TraducirErrorDeRed(SocketException socketEx)
+        {
+            return new SocketException((int)socketEx.SocketErrorCode);
         }
     }
 }

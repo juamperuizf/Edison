@@ -1,0 +1,11 @@
+.git
+.github
+.idea
+.vs
+.env
+**/bin
+**/obj
+Documentacion
+data
+*.zip
+*.pdb
