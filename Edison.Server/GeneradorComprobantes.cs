@@ -28,6 +28,7 @@ public sealed class GeneradorComprobantes
             $"Número de reserva: {reserva.Id}",
             $"Usuario: {reserva.NombreUsuario}",
             $"Modelo: {reserva.NombreModelo}",
+            $"Precio: {reserva.Precio.ToString("0.00", CultureInfo.InvariantCulture)}",
             $"Fecha de solicitud: {reserva.FechaSolicitud.ToString(FORMATO_FECHA, CultureInfo.InvariantCulture)}",
             $"Fecha de confirmación: {reserva.UltimaActualizacion.ToString(FORMATO_FECHA, CultureInfo.InvariantCulture)}",
             $"Estado: {reserva.Estado}",
