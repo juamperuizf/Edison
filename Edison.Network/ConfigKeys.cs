@@ -10,4 +10,6 @@ public class ConfigKeys
     public const string ImagesPath = "ImagesPath";
     public const string ComprobantesPath = "ComprobantesPath";
     public const string DbConnectionString = "DbConnectionString";
+    public const string GrpcPort = "GrpcPort";
+    public const string HttpPort = "HttpPort";
 }

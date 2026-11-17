@@ -1,12 +1,18 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk.Web">
 
   <ItemGroup>
     <ProjectReference Include="..\Edison.Network\Edison.Network.csproj" />
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="Grpc.AspNetCore" Version="2.85.0" />
     <PackageReference Include="MySqlConnector" Version="2.6.2" />
     <PackageReference Include="System.Configuration.ConfigurationManager" Version="10.0.12" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Genera la clase base del servicio gRPC a partir del contrato. -->
+    <Protobuf Include="Protos\edison.proto" GrpcServices="Server" />
   </ItemGroup>
 
   <PropertyGroup>

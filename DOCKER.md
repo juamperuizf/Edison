@@ -74,8 +74,12 @@ Las imágenes ya no se borran automáticamente al iniciar o apagar el servidor. 
 | `ImagesPath` | servidor | `/data/imagenes` | Ruta de imágenes; también admite ruta relativa al ejecutable |
 | `ComprobantesPath` | servidor | `/data/comprobantes` | Ruta de comprobantes de reservas confirmadas; también admite ruta relativa al ejecutable |
 | `DbConnectionString` | servidor | conexión al servicio `db` | Cadena de conexión MySQL; Compose usa `DB_PASSWORD` de `.env` |
+| `GrpcPort` | servidor | `8001` | Puerto gRPC (HTTP/2) para los otros servicios de EDISON. No se publica en la PC |
+| `HttpPort` | servidor | `8002` | Puerto HTTP/1.1 del servidor principal. Se publica solo en `127.0.0.1` |
 | `LocalIp`, `LocalPort` | cliente actual | `0.0.0.0`, `0` | Interfaz local y puerto efímero |
 | `ServerIp` | cliente | `servidor` | Nombre de servicio que resuelve Docker; también acepta una IPv4 manual |
+
+El servidor principal escucha en tres puertos: `ServerPort` para el protocolo TCP propio del cliente de consola, `GrpcPort` para gRPC y `HttpPort` para HTTP. Tienen que ser distintos: gRPC usa HTTP/2 y, sin TLS, no puede compartir puerto con HTTP/1.1. Para comprobar que el host web levantó: `curl http://127.0.0.1:8002/salud`.
 
 MySQL publica el puerto `3306` del contenedor únicamente en `127.0.0.1:3307` de la PC (o `HOST_DB_PORT` si se cambia en `.env`). No queda expuesto a otras máquinas de la red. No se ponen contraseñas reales en el repositorio ni en los Dockerfiles.
 
@@ -87,6 +91,8 @@ $env:ServerPort = '8000'
 $env:TiempoReservaSegundos = '10'
 $env:ImagesPath = 'Imagenes'
 $env:ComprobantesPath = 'Comprobantes'
+$env:GrpcPort = '8001'
+$env:HttpPort = '8002'
 $env:DbConnectionString = 'Server=127.0.0.1;Port=3307;Database=edison;User ID=edison;Password=TU_CLAVE'
 dotnet run --project Edison.Server
 ```

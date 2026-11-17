@@ -159,7 +159,15 @@ public sealed class DbContext
         }
     }
 
+    // Formato del protocolo TCP: un modelo serializado por línea.
     public async Task<string> ObtenerListadoVehiculosAsync()
+    {
+        List<ModeloVehiculo> modelos = await ObtenerModelosAsync();
+        return string.Join(ProtocolConstants.LINE_SEPARATOR, modelos.Select(m => m.Serialize()));
+    }
+
+    // La misma consulta como objetos, para el servicio gRPC.
+    public async Task<List<ModeloVehiculo>> ObtenerModelosAsync()
     {
         await _semaforo.WaitAsync();
         try
@@ -169,13 +177,13 @@ public sealed class DbContext
                 ConsultaModelos + " ORDER BY m.id", conexion);
             await using MySqlDataReader lector = await comando.ExecuteReaderAsync();
 
-            List<string> modelos = new List<string>();
+            List<ModeloVehiculo> modelos = new List<ModeloVehiculo>();
             while (await lector.ReadAsync())
             {
-                modelos.Add(LeerModelo(lector).Serialize());
+                modelos.Add(LeerModelo(lector));
             }
 
-            return string.Join(ProtocolConstants.LINE_SEPARATOR, modelos);
+            return modelos;
         }
         finally
         {
@@ -219,7 +227,15 @@ public sealed class DbContext
         }
     }
 
+    // Formato del protocolo TCP: una reserva serializada por línea.
     public async Task<string> ObtenerReservasDeUsuarioAsync(string nombreUsuario)
+    {
+        List<Reserva> reservas = await ObtenerListaReservasDeUsuarioAsync(nombreUsuario);
+        return string.Join(ProtocolConstants.LINE_SEPARATOR, reservas.Select(r => r.Serialize()));
+    }
+
+    // La misma consulta como objetos, para el servicio gRPC.
+    public async Task<List<Reserva>> ObtenerListaReservasDeUsuarioAsync(string nombreUsuario)
     {
         await _semaforo.WaitAsync();
         try
@@ -236,13 +252,115 @@ public sealed class DbContext
             comando.Parameters.AddWithValue("@usuario", nombreUsuario);
             await using MySqlDataReader lector = await comando.ExecuteReaderAsync();
 
-            List<string> reservas = new List<string>();
+            List<Reserva> reservas = new List<Reserva>();
             while (await lector.ReadAsync())
             {
-                reservas.Add(LeerReserva(lector).Serialize());
+                reservas.Add(LeerReserva(lector));
             }
 
-            return string.Join(ProtocolConstants.LINE_SEPARATOR, reservas);
+            return reservas;
+        }
+        finally
+        {
+            _semaforo.Release();
+        }
+    }
+
+    // Consulta de una reserva por id, sin filtrar por usuario: la usa el servicio gRPC.
+    public async Task<Reserva?> ObtenerReservaPorIdAsync(int idReserva)
+    {
+        await _semaforo.WaitAsync();
+        try
+        {
+            await using MySqlConnection conexion = await AbrirConexionAsync();
+            using MySqlCommand comando = new MySqlCommand(
+                """
+                SELECT id, nombre_usuario, id_modelo_vehiculo, nombre_modelo,
+                       fecha_solicitud_utc, ultima_actualizacion_utc, estado, precio, pago_en_curso
+                FROM reservas
+                WHERE id = @id
+                """, conexion);
+            comando.Parameters.AddWithValue("@id", idReserva);
+            await using MySqlDataReader lector = await comando.ExecuteReaderAsync();
+            return await lector.ReadAsync() ? LeerReserva(lector) : null;
+        }
+        finally
+        {
+            _semaforo.Release();
+        }
+    }
+
+    // El servidor de pagos avisa que registró un pago para la reserva. Se valida y se marca en la
+    // misma transacción, con la fila bloqueada (FOR UPDATE): dos pedidos de pago simultáneos para la
+    // misma reserva no pueden pasar los dos la validación.
+    public async Task<Resultado<Reserva>> AsociarPagoAsync(int idReserva, string nombreUsuario)
+    {
+        await _semaforo.WaitAsync();
+        try
+        {
+            await using MySqlConnection conexion = await AbrirConexionAsync();
+            await using MySqlTransaction transaccion = await conexion.BeginTransactionAsync();
+            Reserva? reserva = await ObtenerReservaAsync(
+                conexion, transaccion, idReserva, nombreUsuario);
+
+            if (reserva == null)
+            {
+                return Resultado<Reserva>.Fallo(
+                    "No existe una reserva con ese id para el usuario.");
+            }
+
+            if (reserva.Estado == EstadoReserva.Vendida)
+            {
+                return Resultado<Reserva>.Fallo("La reserva ya tiene un pago acreditado.");
+            }
+
+            if (reserva.Estado != EstadoReserva.Confirmada)
+            {
+                return Resultado<Reserva>.Fallo(
+                    $"Solo se pueden pagar reservas confirmadas (estado actual: {reserva.Estado}).");
+            }
+
+            if (reserva.PagoEnCurso)
+            {
+                return Resultado<Reserva>.Fallo("La reserva ya tiene un pago en curso.");
+            }
+
+            await MarcarPagoEnCursoAsync(conexion, transaccion, idReserva, true);
+            await transaccion.CommitAsync();
+
+            reserva.PagoEnCurso = true;
+            return Resultado<Reserva>.Exito(reserva);
+        }
+        finally
+        {
+            _semaforo.Release();
+        }
+    }
+
+    // El pago fue rechazado: la reserva vuelve a poder pagarse o cancelarse. Si ya no está
+    // Confirmada (por ejemplo, quedó Vendida) no hay nada que liberar.
+    public async Task<Resultado<Reserva>> LiberarPagoAsync(int idReserva)
+    {
+        await _semaforo.WaitAsync();
+        try
+        {
+            await using MySqlConnection conexion = await AbrirConexionAsync();
+            await using MySqlTransaction transaccion = await conexion.BeginTransactionAsync();
+            Reserva? reserva = await ObtenerReservaAsync(conexion, transaccion, idReserva);
+
+            if (reserva == null)
+            {
+                return Resultado<Reserva>.Fallo("La reserva no existe.");
+            }
+
+            if (reserva.Estado == EstadoReserva.Confirmada && reserva.PagoEnCurso)
+            {
+                await MarcarPagoEnCursoAsync(conexion, transaccion, idReserva, false);
+                reserva.PagoEnCurso = false;
+            }
+
+            await transaccion.CommitAsync();
+            return Resultado<Reserva>.Exito(reserva);
         }
         finally
         {
@@ -791,6 +909,17 @@ public sealed class DbContext
         comando.Parameters.AddWithValue("@estado", estado.ToString());
         comando.Parameters.AddWithValue("@fecha", ahoraUtc);
         comando.Parameters.AddWithValue("@id", id);
+        await comando.ExecuteNonQueryAsync();
+    }
+
+    private static async Task MarcarPagoEnCursoAsync(
+        MySqlConnection conexion, MySqlTransaction transaccion, int idReserva, bool enCurso)
+    {
+        using MySqlCommand comando = new MySqlCommand(
+            "UPDATE reservas SET pago_en_curso = @enCurso WHERE id = @id",
+            conexion, transaccion);
+        comando.Parameters.AddWithValue("@enCurso", enCurso);
+        comando.Parameters.AddWithValue("@id", idReserva);
         await comando.ExecuteNonQueryAsync();
     }
 
