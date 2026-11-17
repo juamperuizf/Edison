@@ -228,7 +228,7 @@ public sealed class DbContext
             using MySqlCommand comando = new MySqlCommand(
                 """
                 SELECT id, nombre_usuario, id_modelo_vehiculo, nombre_modelo,
-                       fecha_solicitud_utc, ultima_actualizacion_utc, estado
+                       fecha_solicitud_utc, ultima_actualizacion_utc, estado, precio, pago_en_curso
                 FROM reservas
                 WHERE nombre_usuario = @usuario
                 ORDER BY fecha_solicitud_utc, id
@@ -275,15 +275,18 @@ public sealed class DbContext
                 """
                 INSERT INTO reservas
                     (nombre_usuario, id_modelo_vehiculo, nombre_modelo,
-                     fecha_solicitud_utc, ultima_actualizacion_utc, estado)
+                     fecha_solicitud_utc, ultima_actualizacion_utc, estado, precio, pago_en_curso)
                 VALUES
-                    (@usuario, @modelo, @nombre, @fecha, @fecha, @estado)
+                    (@usuario, @modelo, @nombre, @fecha, @fecha, @estado, @precio, FALSE)
                 """, conexion, transaccion);
             insertar.Parameters.AddWithValue("@usuario", nombreUsuario);
             insertar.Parameters.AddWithValue("@modelo", idModeloVehiculo);
             insertar.Parameters.AddWithValue("@nombre", modelo.NombreModelo);
             insertar.Parameters.AddWithValue("@fecha", ahoraUtc);
             insertar.Parameters.AddWithValue("@estado", EstadoReserva.Pendiente.ToString());
+            // SP1: el precio se copia del modelo en este momento. El modelo está bloqueado por la
+            // transacción (FOR UPDATE), así que no puede cambiar entre la lectura y este INSERT.
+            insertar.Parameters.AddWithValue("@precio", modelo.Precio);
             await insertar.ExecuteNonQueryAsync();
 
             int id = checked((int)insertar.LastInsertedId);
@@ -295,7 +298,7 @@ public sealed class DbContext
             DateTime fechaLocal = ahoraUtc.ToLocalTime();
             Reserva reserva = new Reserva(
                 id, nombreUsuario, idModeloVehiculo, modelo.NombreModelo,
-                fechaLocal, fechaLocal, EstadoReserva.Pendiente);
+                fechaLocal, fechaLocal, EstadoReserva.Pendiente, modelo.Precio, false);
             return Resultado<Reserva>.Exito(reserva);
         }
         finally
@@ -364,7 +367,7 @@ public sealed class DbContext
             using MySqlCommand comando = new MySqlCommand(
                 """
                 SELECT id, nombre_usuario, id_modelo_vehiculo, nombre_modelo,
-                       fecha_solicitud_utc, ultima_actualizacion_utc, estado
+                       fecha_solicitud_utc, ultima_actualizacion_utc, estado, precio, pago_en_curso
                 FROM reservas
                 WHERE estado = @pendiente
                 ORDER BY fecha_solicitud_utc, id
@@ -397,7 +400,7 @@ public sealed class DbContext
             using MySqlCommand comando = new MySqlCommand(
                 """
                 SELECT id, nombre_usuario, id_modelo_vehiculo, nombre_modelo,
-                       fecha_solicitud_utc, ultima_actualizacion_utc, estado
+                       fecha_solicitud_utc, ultima_actualizacion_utc, estado, precio, pago_en_curso
                 FROM reservas
                 WHERE estado = @confirmada
                 ORDER BY id
@@ -440,6 +443,20 @@ public sealed class DbContext
             if (reserva.Estado == EstadoReserva.Cancelada)
             {
                 return Resultado<Reserva>.Fallo("La reserva ya estaba cancelada.");
+            }
+
+            // SP1: una reserva con pago asociado no se cancela. Vendida es un pago ya acreditado;
+            // PagoEnCurso es un pago registrado que todavía no fue rechazado.
+            if (reserva.Estado == EstadoReserva.Vendida)
+            {
+                return Resultado<Reserva>.Fallo(
+                    "No se puede cancelar una reserva que ya fue pagada.");
+            }
+
+            if (reserva.PagoEnCurso)
+            {
+                return Resultado<Reserva>.Fallo(
+                    "No se puede cancelar una reserva con un pago en curso.");
             }
 
             // Si estaba Confirmada, dejar de contarla devuelve la unidad disponible.
@@ -606,7 +623,7 @@ public sealed class DbContext
             if (await TieneReservasActivasAsync(conexion, transaccion, idModeloVehiculo))
             {
                 return Resultado<string?>.Fallo(
-                    "No se puede eliminar el modelo: existen reservas activas asociadas.");
+                    "No se puede eliminar el modelo: existen reservas activas o ventas asociadas.");
             }
 
             // Las reservas Canceladas/Rechazadas retienen id y nombre históricos.
@@ -627,13 +644,16 @@ public sealed class DbContext
         }
     }
 
+    // "ocupadas" son las unidades que ya no están disponibles: las reservas Confirmadas y las
+    // Vendidas. Una venta sigue descontando su unidad del stock, igual que cuando era Confirmada.
     private const string ConsultaModelos =
         """
         SELECT m.id, m.nombre_modelo, m.descripcion, m.precio,
                m.fecha_entrega_prometida, m.stock_inicial, m.nombre_imagen,
                m.creado_por_usuario,
                (SELECT COUNT(*) FROM reservas r
-                WHERE r.id_modelo_vehiculo = m.id AND r.estado = 'Confirmada') AS confirmadas
+                WHERE r.id_modelo_vehiculo = m.id
+                  AND r.estado IN ('Confirmada', 'Vendida')) AS ocupadas
         FROM modelos m
         """;
 
@@ -652,11 +672,11 @@ public sealed class DbContext
     private static ModeloVehiculo LeerModelo(MySqlDataReader lector)
     {
         int stock = lector.GetInt32(5);
-        int confirmadas = checked((int)lector.GetInt64(8));
+        int ocupadas = checked((int)lector.GetInt64(8));
         return new ModeloVehiculo(
             lector.GetInt32(0), lector.GetString(1), lector.GetString(2),
             LeerPrecio(lector, 3), lector.GetDateTime(4), stock,
-            stock - confirmadas, confirmadas,
+            stock - ocupadas, ocupadas,
             lector.GetString(6), lector.GetString(7));
     }
 
@@ -682,7 +702,7 @@ public sealed class DbContext
         string sql =
             """
             SELECT id, nombre_usuario, id_modelo_vehiculo, nombre_modelo,
-                   fecha_solicitud_utc, ultima_actualizacion_utc, estado
+                   fecha_solicitud_utc, ultima_actualizacion_utc, estado, precio, pago_en_curso
             FROM reservas
             WHERE id = @id
             """;
@@ -709,7 +729,9 @@ public sealed class DbContext
             lector.GetInt32(0), lector.GetString(1), lector.GetInt32(2),
             lector.GetString(3), DesdeUtc(lector.GetDateTime(4)),
             DesdeUtc(lector.GetDateTime(5)),
-            Enum.Parse<EstadoReserva>(lector.GetString(6)));
+            Enum.Parse<EstadoReserva>(lector.GetString(6)),
+            LeerPrecio(lector, 7),
+            lector.GetBoolean(8));
     }
 
     private static async Task<bool> TieneReservasActivasAsync(
@@ -718,7 +740,8 @@ public sealed class DbContext
         using MySqlCommand comando = new MySqlCommand(
             """
             SELECT 1 FROM reservas
-            WHERE id_modelo_vehiculo = @id AND estado IN ('Pendiente', 'Confirmada')
+            WHERE id_modelo_vehiculo = @id
+              AND estado IN ('Pendiente', 'Confirmada', 'Vendida')
             LIMIT 1
             """, conexion, transaccion);
         comando.Parameters.AddWithValue("@id", idModelo);
@@ -749,7 +772,7 @@ public sealed class DbContext
         if (nuevoStock != modelo.StockInicial &&
             nuevoStock <= modelo.UnidadesReservadas)
         {
-            return $"El nuevo stock debe ser mayor que las reservas confirmadas ({modelo.UnidadesReservadas}).";
+            return $"El nuevo stock debe ser mayor que las unidades reservadas o vendidas ({modelo.UnidadesReservadas}).";
         }
 
         return null;

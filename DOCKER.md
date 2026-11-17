@@ -102,3 +102,15 @@ dotnet run --project Edison.Client
 ```
 
 Si cliente y servidor están en computadoras distintas, la IP manual debe ser la IPv4 alcanzable de la computadora que ejecuta el servidor y el firewall debe permitir el puerto publicado. La IP `0.0.0.0` del mensaje del servidor significa «escuchar en todas las interfaces»; no se ingresa como destino en el cliente.
+
+## Migrar una base del Obligatorio 2
+
+`db/init.sql` solo se ejecuta cuando el volumen de MySQL está vacío. Si ya tenés datos de la entrega anterior, hay que aplicar una vez el script de migración, que agrega el precio a las reservas, el estado `Vendida` y la tabla `ventas`:
+
+```powershell
+Get-Content db/migraciones/001_obligatorio3_ventas.sql | docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u "$MYSQL_USER" "$MYSQL_DATABASE"'
+```
+
+Las reservas que ya existían toman el precio actual de su modelo. El script no es repetible: si se corre dos veces falla en el primer `ALTER TABLE` sin modificar nada.
+
+Para empezar de cero alcanza con borrar el volumen (`docker compose down -v`) y volver a levantar: `init.sql` ya crea el esquema nuevo.
