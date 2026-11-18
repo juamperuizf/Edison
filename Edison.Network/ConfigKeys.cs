@@ -10,4 +10,8 @@ public class ConfigKeys
     public const string ImagesPath = "ImagesPath";
     public const string ComprobantesPath = "ComprobantesPath";
     public const string DbConnectionString = "DbConnectionString";
+    public const string RabbitMqHost = "RabbitMqHost";
+    public const string RabbitMqPort = "RabbitMqPort";
+    public const string RabbitMqUser = "RabbitMqUser";
+    public const string RabbitMqPassword = "RabbitMqPassword";
 }

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net.Sockets;
 using System.Text;
 using Edison.Network.Entities;
+using Edison.Network.Eventos;
 
 namespace Edison.Server.Modulos;
 
@@ -36,7 +37,8 @@ internal static class ReservasHandlers
     // Payload: IdReserva. Respuesta: OK|<Reserva.Serialize()> ya en estado Cancelada, o ER|<motivo>.
     // Solo se pueden cancelar reservas propias: el usuario sale de la sesión.
     public static async Task ManejarCancelarReservaAsync(
-        NetworkStream stream, short cmd, byte[] data, SesionCliente sesion, ReservasPendientes reservasPendientes)
+        NetworkStream stream, short cmd, byte[] data, SesionCliente sesion,
+        ReservasPendientes reservasPendientes, PublicadorEventos eventos)
     {
         int idReserva = int.Parse(Encoding.UTF8.GetString(data), CultureInfo.InvariantCulture);
 
@@ -51,8 +53,11 @@ internal static class ReservasHandlers
             // estaba Confirmada ya no tiene espera y Cancelar no hace nada.
             reservasPendientes.Cancelar(idReserva);
 
+            Reserva reserva = resultado.Valor!;
+            await eventos.PublicarAsync(TopologiaEventos.ReservaCancelada,
+                new DatosReserva(reserva.Id, reserva.IdModeloVehiculo), reserva.UltimaActualizacion);
             await Respuestas.EnviarOkAsync(stream, cmd,
-                Encoding.UTF8.GetBytes(resultado.Valor!.Serialize()));
+                Encoding.UTF8.GetBytes(reserva.Serialize()));
         }
         else
         {
