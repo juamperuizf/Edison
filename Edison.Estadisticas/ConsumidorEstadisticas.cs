@@ -6,7 +6,7 @@ using RabbitMQ.Client.Events;
 namespace Edison.Estadisticas;
 
 internal sealed class ConsumidorEstadisticas(
-    ConnectionFactory factory, ILogger<ConsumidorEstadisticas> logger) : BackgroundService
+    ConnectionFactory factory, AvisosModelos avisos, ILogger<ConsumidorEstadisticas> logger) : BackgroundService
 {
     private static readonly JsonSerializerOptions OpcionesJson = new(JsonSerializerDefaults.Web);
 
@@ -50,6 +50,7 @@ internal sealed class ConsumidorEstadisticas(
         }
 
         logger.LogInformation("Cambio recibido para el modelo {IdModelo}: {Tipo}.", cambio.Datos.IdModelo, cambio.Tipo);
+        avisos.Avisar(cambio.Datos.IdModelo);
         await canal.BasicAckAsync(entrega.DeliveryTag, multiple: false, cancellationToken: token);
     }
 

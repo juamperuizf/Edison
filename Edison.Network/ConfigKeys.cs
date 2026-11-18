@@ -14,4 +14,5 @@ public class ConfigKeys
     public const string RabbitMqPort = "RabbitMqPort";
     public const string RabbitMqUser = "RabbitMqUser";
     public const string RabbitMqPassword = "RabbitMqPassword";
+    public const string EstadisticasUrl = "EstadisticasUrl";
 }
