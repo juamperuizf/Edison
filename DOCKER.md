@@ -22,15 +22,15 @@ Desde la raíz del repositorio:
 
 ```powershell
 docker compose --profile cliente build
-docker compose up -d servidor
+docker compose up -d servidor comprobantes
 docker compose ps
-docker compose logs db rabbitmq servidor
+docker compose logs db rabbitmq servidor comprobantes
 docker compose --profile cliente run --rm cliente
 ```
 
-- `--profile cliente build` construye las dos imágenes de la aplicación a partir del código actual y descarga la imagen SDK de .NET 10 si falta. El primer `up` descarga MySQL 8.4; ambos pasos pueden tardar.
-- `up -d servidor` inicia MySQL y RabbitMQ, espera a que estén listos y luego inicia el servidor. Publica el puerto 8000 de la PC hacia el contenedor.
-- `ps` permite verificar que `db` y `rabbitmq` estén healthy y `servidor` siga en ejecución. En `logs` debería verse `Escuchando en puerto: 8000`.
+- `--profile cliente build` construye las imágenes de servidor, cliente y comprobantes. Descarga la imagen SDK de .NET 10 si falta.
+- `up -d servidor comprobantes` inicia MySQL y RabbitMQ, espera a que estén listos y arranca las aplicaciones. Publica el puerto 8000 de la PC para el cliente TCP.
+- `ps` muestra si los servicios ya están listos. El servidor registra `Escuchando en puerto: 8000` y el servicio de comprobantes registra `Escuchando la cola comprobantes.`.
 - `--profile cliente run --rm cliente` crea un cliente interactivo y lo elimina al salir. Se puede abrir otra ventana de PowerShell y ejecutar el mismo comando para un segundo cliente. Cuando pregunte la IP o nombre del servidor, presionar Enter: dentro de Compose, `servidor` se resuelve por la red de Docker.
 
 Para terminar, salir de los clientes con la opción del menú y ejecutar:
@@ -41,7 +41,7 @@ docker compose --profile cliente down
 
 `down` detiene y quita contenedores y red. Conserva las carpetas de `data/`, el volumen `mysql_data` y el volumen `rabbitmq_data` con las colas y mensajes de RabbitMQ. La opción `-v` elimina esos volúmenes.
 
-Si se cambia el código, ejecutar otra vez `docker compose --profile cliente build` y `docker compose up -d servidor` antes de probarlo. Si el puerto 8000 de la PC está ocupado, cambiar `HOST_SERVER_PORT` en `.env` (por ejemplo a `8001`) y volver a iniciar. El puerto interno sigue siendo 8000.
+Si se cambia el código, ejecutar otra vez `docker compose --profile cliente build` y `docker compose up -d servidor comprobantes` antes de probarlo. Si el puerto 8000 de la PC está ocupado, cambiar `HOST_SERVER_PORT` en `.env` (por ejemplo a `8001`) y volver a iniciar. El puerto interno sigue siendo 8000.
 
 El esquema inicial está en `db/init.sql`. La imagen oficial de MySQL lo ejecuta **solo cuando `mysql_data` está vacío**. Cambiar ese archivo después no actualiza automáticamente una base ya creada; los cambios futuros requieren una migración explícita. Cambiar las contraseñas en `.env` tampoco altera las credenciales de una base ya inicializada.
 
@@ -53,6 +53,7 @@ Compose monta carpetas del repositorio en los contenedores:
 | --- | --- | --- |
 | `data/imagenes` | `/data/imagenes` del servidor | Imágenes guardadas de los modelos |
 | `data/comprobantes` | `/data/comprobantes` del servidor | Comprobantes: un `comprobante-reserva-N.txt` por cada reserva confirmada |
+| `data/comprobantes-venta` | `/data/comprobantes-venta` de Comprobantes | Un `comprobante-venta-N.txt` por venta, donde `N` es el ID de venta |
 | `data/subidas` | `/data/subidas` del cliente | Archivos que el cliente puede subir |
 | `data/descargas` | `/data/descargas` del cliente | Imágenes descargadas por el cliente |
 
@@ -128,6 +129,39 @@ Después de registrar una venta, el webhook puede llamar a `PublicadorEventos.Pu
 Para verificar el enrutamiento con los consumidores apagados, registrar un modelo desde el cliente, confirmar una reserva y cancelarla. En **Queues and Streams** deberían quedar un alta y dos eventos de reserva en `catalogo`, solo los dos eventos de reserva en `estadisticas` y ningún mensaje nuevo en `comprobantes`. Se pueden ver desde **Get messages** con la opción de volver a poner los mensajes en la cola.
 
 El servidor espera confirmación de RabbitMQ después de guardar el cambio en MySQL. Las colas durables y los mensajes persistentes permiten que un consumidor los lea cuando vuelva a arrancar. Si falla la publicación, el servidor registra el error y conserva el cambio en MySQL. Una interrupción entre guardar y publicar puede dejar ese cambio sin evento.
+
+## Comprobantes de venta en paralelo
+
+`Edison.Comprobantes` consume `venta.confirmada` y genera un archivo de texto con el vehículo, el comprador, el importe y la fecha de pago en UTC. Todas las instancias consumen de la cola `comprobantes` y comparten la carpeta del host. En Docker se puede cambiar manualmente la cantidad de instancias:
+
+```powershell
+docker compose up -d --build --scale comprobantes=2 comprobantes
+docker compose ps comprobantes
+docker compose logs comprobantes
+```
+
+En un entorno de prueba, publicar varios eventos `venta.confirmada` sobre `edison.eventos` desde la interfaz de RabbitMQ. Usar la misma clave de enrutamiento y un `idVenta` distinto para cada venta. Ejemplo de cuerpo:
+
+```json
+{
+  "idEvento": "b557188b-d19a-4a45-b30f-01906cbeb400",
+  "tipo": "venta.confirmada",
+  "fechaUtc": "2026-11-18T14:30:00Z",
+  "datos": {
+    "idVenta": 12,
+    "idPago": 20,
+    "idReserva": 34,
+    "idModelo": 5,
+    "nombreModelo": "Modelo de prueba",
+    "comprador": "comprador-prueba",
+    "importe": 23000.50
+  }
+}
+```
+
+Los logs muestran qué instancia generó cada archivo. Reenviar una venta con el mismo `idVenta` conserva el archivo existente. Si escribir falla, la instancia espera dos segundos y devuelve el mensaje a la cola para reintentar. Un mensaje con JSON o datos inválidos se registra y se descarta. Los archivos completos quedan en `data/comprobantes-venta`. Se pueden quitar archivos `.part` que hayan quedado tras un cierre forzado cuando estén detenidas todas las instancias de Comprobantes.
+
+Para ejecutar Comprobantes fuera de Docker, usar las variables `RabbitMqHost`, `RabbitMqPort`, `RabbitMqUser` y `RabbitMqPassword` del ejemplo anterior y definir `ComprobantesPath` con una carpeta para comprobantes de venta. Ejecutar `dotnet run --project Edison.Comprobantes`.
 
 ## Migrar una base del Obligatorio 2
 

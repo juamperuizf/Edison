@@ -63,6 +63,22 @@ services:
       - ./data/imagenes:/data/imagenes
       - ./data/comprobantes:/data/comprobantes
 
+  comprobantes:
+    build:
+      context: .
+      dockerfile: Edison.Comprobantes/Dockerfile
+    environment:
+      RabbitMqHost: rabbitmq
+      RabbitMqPort: 5672
+      RabbitMqUser: edison
+      RabbitMqPassword: ${RABBITMQ_PASSWORD:?Defini RABBITMQ_PASSWORD en .env}
+      ComprobantesPath: /data/comprobantes-venta
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+      - ./data/comprobantes-venta:/data/comprobantes-venta
+
   cliente:
     profiles: [cliente]
     build:
