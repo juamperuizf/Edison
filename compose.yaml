@@ -79,6 +79,24 @@ services:
     volumes:
       - ./data/comprobantes-venta:/data/comprobantes-venta
 
+  estadisticas:
+    build:
+      context: .
+      dockerfile: Edison.Estadisticas/Dockerfile
+    environment:
+      DbConnectionString: "Server=db;Port=3306;Database=edison;User ID=edison;Password=${DB_PASSWORD:?Defini DB_PASSWORD en .env}"
+      RabbitMqHost: rabbitmq
+      RabbitMqPort: 5672
+      RabbitMqUser: edison
+      RabbitMqPassword: ${RABBITMQ_PASSWORD:?Defini RABBITMQ_PASSWORD en .env}
+    depends_on:
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${HOST_ESTADISTICAS_PORT:-8081}:8080"
+
   cliente:
     profiles: [cliente]
     build:

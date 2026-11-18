@@ -22,14 +22,14 @@ Desde la raíz del repositorio:
 
 ```powershell
 docker compose --profile cliente build
-docker compose up -d servidor comprobantes
+docker compose up -d servidor comprobantes estadisticas
 docker compose ps
-docker compose logs db rabbitmq servidor comprobantes
+docker compose logs db rabbitmq servidor comprobantes estadisticas
 docker compose --profile cliente run --rm cliente
 ```
 
-- `--profile cliente build` construye las imágenes de servidor, cliente y comprobantes. Descarga la imagen SDK de .NET 10 si falta.
-- `up -d servidor comprobantes` inicia MySQL y RabbitMQ, espera a que estén listos y arranca las aplicaciones. Publica el puerto 8000 de la PC para el cliente TCP.
+- `--profile cliente build` construye las imágenes de las aplicaciones. Descarga la imagen SDK de .NET 10 si falta.
+- `up -d servidor comprobantes estadisticas` inicia MySQL y RabbitMQ, espera a que estén listos y arranca las aplicaciones. Publica el puerto 8000 de la PC para el cliente TCP.
 - `ps` muestra si los servicios ya están listos. El servidor registra `Escuchando en puerto: 8000` y el servicio de comprobantes registra `Escuchando la cola comprobantes.`.
 - `--profile cliente run --rm cliente` crea un cliente interactivo y lo elimina al salir. Se puede abrir otra ventana de PowerShell y ejecutar el mismo comando para un segundo cliente. Cuando pregunte la IP o nombre del servidor, presionar Enter: dentro de Compose, `servidor` se resuelve por la red de Docker.
 
@@ -41,7 +41,7 @@ docker compose --profile cliente down
 
 `down` detiene y quita contenedores y red. Conserva las carpetas de `data/`, el volumen `mysql_data` y el volumen `rabbitmq_data` con las colas y mensajes de RabbitMQ. La opción `-v` elimina esos volúmenes.
 
-Si se cambia el código, ejecutar otra vez `docker compose --profile cliente build` y `docker compose up -d servidor comprobantes` antes de probarlo. Si el puerto 8000 de la PC está ocupado, cambiar `HOST_SERVER_PORT` en `.env` (por ejemplo a `8001`) y volver a iniciar. El puerto interno sigue siendo 8000.
+Si se cambia el código, ejecutar otra vez `docker compose --profile cliente build` y `docker compose up -d servidor comprobantes estadisticas` antes de probarlo. Si el puerto 8000 de la PC está ocupado, cambiar `HOST_SERVER_PORT` en `.env` (por ejemplo a `8001`) y volver a iniciar. El puerto interno sigue siendo 8000.
 
 El esquema inicial está en `db/init.sql`. La imagen oficial de MySQL lo ejecuta **solo cuando `mysql_data` está vacío**. Cambiar ese archivo después no actualiza automáticamente una base ya creada; los cambios futuros requieren una migración explícita. Cambiar las contraseñas en `.env` tampoco altera las credenciales de una base ya inicializada.
 
@@ -162,6 +162,24 @@ En un entorno de prueba, publicar varios eventos `venta.confirmada` sobre `ediso
 Los logs muestran qué instancia generó cada archivo. Reenviar una venta con el mismo `idVenta` conserva el archivo existente. Si escribir falla, la instancia espera dos segundos y devuelve el mensaje a la cola para reintentar. Un mensaje con JSON o datos inválidos se registra y se descarta. Los archivos completos quedan en `data/comprobantes-venta`. Se pueden quitar archivos `.part` que hayan quedado tras un cierre forzado cuando estén detenidas todas las instancias de Comprobantes.
 
 Para ejecutar Comprobantes fuera de Docker, usar las variables `RabbitMqHost`, `RabbitMqPort`, `RabbitMqUser` y `RabbitMqPassword` del ejemplo anterior y definir `ComprobantesPath` con una carpeta para comprobantes de venta. Ejecutar `dotnet run --project Edison.Comprobantes`.
+
+## Consultar estadísticas comerciales
+
+```powershell
+docker compose up -d --build estadisticas
+Invoke-RestMethod 'http://localhost:8081/api/estadisticas/modelos/1'
+Invoke-RestMethod 'http://localhost:8081/api/estadisticas/general'
+Invoke-RestMethod 'http://localhost:8081/api/estadisticas/general?desde=2026-11-01&hasta=2026-11-30&top=3'
+```
+
+El puerto local por defecto es 8081. Se cambia con `HOST_ESTADISTICAS_PORT` en `.env`. Dentro de Compose la dirección es `http://estadisticas:8080`. Reemplazar `1` por el ID de un modelo existente.
+
+- La consulta por modelo devuelve las reservas que están en estado `Confirmada`, las ventas acreditadas y su importe total. Si el modelo no existe devuelve HTTP 404. Si existe y todavía no tuvo actividad, las cantidades e importes son cero.
+- La consulta general devuelve la cantidad de ventas acreditadas, el total facturado y el ranking por cantidad vendida. En un empate se ordena por ID de modelo.
+- `desde` y `hasta` son opcionales y filtran por fecha de pago UTC con formato `yyyy-MM-dd`. Ambos días se incluyen. `top` es opcional y limita las filas del ranking. Los totales corresponden a todas las ventas del período.
+- Importar la colección `Documentacion/Postman/EDISON-Estadisticas.postman_collection.json` para probar estas consultas. Se pueden cambiar `estadisticasUrl`, `idModelo`, `desde` y `hasta` en las variables de colección.
+
+Los totales se consultan en MySQL. El consumidor de RabbitMQ recibe los avisos de reservas y ventas y registra el ID del modelo afectado.
 
 ## Migrar una base del Obligatorio 2
 
