@@ -9,8 +9,10 @@ using System.Net.Sockets;
 using System.Text;
 using Edison.Network;
 using Edison.Network.Entities;
+using Edison.Network.Eventos;
 using Edison.Server.Modulos;
 using MySqlConnector;
+using RabbitMQClientException = RabbitMQ.Client.Exceptions.RabbitMQClientException;
 
 namespace Edison.Server;
 
@@ -26,6 +28,7 @@ class Server
     {
         IPEndPoint localEndPoint;
         int tiempoReservaSegundos;
+        int puertoRabbitMq;
         string carpetaComprobantes;
 
         // Configuración con SettingsManager (S14), sin valores por defecto silenciosos: si falta una
@@ -38,6 +41,7 @@ class Server
                 LeerEnteroConfig(ConfigKeys.TiempoReservaSegundos, TIEMPO_RESERVA_SEGUNDOS_MINIMO, int.MaxValue);
             _carpetaImagenes = LeerRutaConfig(ConfigKeys.ImagesPath);
             carpetaComprobantes = LeerRutaConfig(ConfigKeys.ComprobantesPath);
+            puertoRabbitMq = LeerEnteroConfig(ConfigKeys.RabbitMqPort, PUERTO_MINIMO, IPEndPoint.MaxPort);
 
             localEndPoint = new IPEndPoint(ip, puerto);
         }
@@ -61,6 +65,20 @@ class Server
             Console.WriteLine($"No se pudo acceder a la base de datos: {ex.Message}");
             return;
         }
+
+        PublicadorEventos publicador;
+        try
+        {
+            publicador = await PublicadorEventos.ConectarAsync(puertoRabbitMq);
+        }
+        catch (Exception ex) when (ex is ConfigurationErrorsException or RabbitMQClientException
+                                   or IOException or OperationCanceledException)
+        {
+            Console.WriteLine($"No se pudo iniciar la publicación en RabbitMQ: {ex.Message}");
+            return;
+        }
+
+        await using PublicadorEventos eventos = publicador;
 
         LimpiarTemporales(_carpetaImagenes);
         LimpiarTemporales(carpetaComprobantes);
@@ -93,7 +111,7 @@ class Server
         // Cada reserva Pendiente se resuelve con su propia tarea (CR5, ver ReservasPendientes).
         TimeSpan tiempoResolucion = TimeSpan.FromSeconds(tiempoReservaSegundos);
         GeneradorComprobantes comprobantes = new GeneradorComprobantes(carpetaComprobantes);
-        ReservasPendientes reservasPendientes = new ReservasPendientes(tiempoResolucion, comprobantes, token);
+        ReservasPendientes reservasPendientes = new ReservasPendientes(tiempoResolucion, comprobantes, eventos, token);
 
         // Si el proceso terminó entre el commit de una confirmación y la escritura
         // del archivo, reconstruimos el comprobante desde los datos persistidos.
@@ -141,7 +159,7 @@ class Server
 
                 // Llamar al método async ya pone en marcha la atención del cliente: avanza por su
                 // cuenta en cada await y el bucle sigue aceptando conexiones sin esperarla.
-                tareasClientes.Add(HandleClientAsync(cliente, reservasPendientes, token));
+                tareasClientes.Add(HandleClientAsync(cliente, reservasPendientes, eventos, token));
             }
             catch (OperationCanceledException)
             {
@@ -276,7 +294,7 @@ class Server
     // Atiende a un cliente hasta que se desconecta o se apaga el servidor. Todas las excepciones
     // se atrapan acá: la tarea siempre termina bien, así el Task.WhenAll del apagado no falla.
     public static async Task HandleClientAsync(
-        TcpClient cliente, ReservasPendientes reservasPendientes, CancellationToken token)
+        TcpClient cliente, ReservasPendientes reservasPendientes, PublicadorEventos eventos, CancellationToken token)
     {
         Console.WriteLine("Cliente conectado.");
         bool conectado = true;
@@ -314,9 +332,9 @@ class Server
                             (byte[] metadata, temporal) = await RecibirCargaImagenAsync(
                                 stream, header.DataLength, token);
                             if (header.Cmd == ProtocolConstants.CMD_ALTA_VEHICULO)
-                                await ManejarAltaVehiculoAsync(stream, header.Cmd, metadata, temporal, sesion);
+                                await ManejarAltaVehiculoAsync(stream, header.Cmd, metadata, temporal, sesion, eventos);
                             else
-                                await ManejarModificarVehiculoAsync(stream, header.Cmd, metadata, temporal, sesion);
+                                await ManejarModificarVehiculoAsync(stream, header.Cmd, metadata, temporal, sesion, eventos);
                         }
                         catch (Exception ex) when (ex is FormatException or IndexOutOfRangeException
                                                    or OverflowException or ArgumentException)
@@ -334,7 +352,7 @@ class Server
                         byte[] data = await new NetworkDataHelper(stream)
                             .ReceiveAsync(header.DataLength, token);
                         await ProcesarComandoAsync(stream,
-                            new Frame(header.Header, header.Cmd, data), sesion, reservasPendientes);
+                            new Frame(header.Header, header.Cmd, data), sesion, reservasPendientes, eventos);
                     }
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -372,7 +390,8 @@ class Server
     }
 
     private static async Task ProcesarComandoAsync(
-        NetworkStream stream, Frame requestFrame, SesionCliente sesion, ReservasPendientes reservasPendientes)
+        NetworkStream stream, Frame requestFrame, SesionCliente sesion,
+        ReservasPendientes reservasPendientes, PublicadorEventos eventos)
     {
         short cmd = requestFrame.Cmd;
 
@@ -418,7 +437,7 @@ class Server
 
                 case ProtocolConstants.CMD_CANCELAR_RESERVA:
                     await ReservasHandlers.ManejarCancelarReservaAsync(
-                        stream, cmd, requestFrame.Data, sesion, reservasPendientes);
+                        stream, cmd, requestFrame.Data, sesion, reservasPendientes, eventos);
                     break;
 
                 case ProtocolConstants.CMD_MIS_RESERVAS:
@@ -426,7 +445,7 @@ class Server
                     break;
 
                 case ProtocolConstants.CMD_ELIMINAR_VEHICULO:
-                    await ManejarEliminarVehiculoAsync(stream, cmd, requestFrame.Data, sesion);
+                    await ManejarEliminarVehiculoAsync(stream, cmd, requestFrame.Data, sesion, eventos);
                     break;
 
                 case ProtocolConstants.CMD_HISTORIAL:
@@ -492,7 +511,8 @@ class Server
         short cmd,
         byte[] metadataBytes,
         string? temporal,
-        SesionCliente sesion)
+        SesionCliente sesion,
+        PublicadorEventos eventos)
     {
         string metadata = Encoding.UTF8.GetString(metadataBytes);
 
@@ -583,6 +603,7 @@ class Server
             return;
         }
 
+        await eventos.PublicarAsync(TopologiaEventos.ModeloAlta, new DatosModelo(creado.Id), DateTimeOffset.UtcNow);
         await Respuestas.EnviarOkAsync(
             stream, cmd, Encoding.UTF8.GetBytes(creado.Serialize()));
     }
@@ -598,7 +619,8 @@ class Server
     // El usuario solicitante es el de la sesión, nunca viaja en el payload.
     // Payload: [4 bytes largo metadata][Id|Descripcion|Precio|Fecha|Stock|NombreImagen][imagen]
     private static async Task ManejarModificarVehiculoAsync(
-        NetworkStream stream, short cmd, byte[] metadataBytes, string? temporal, SesionCliente sesion)
+        NetworkStream stream, short cmd, byte[] metadataBytes, string? temporal,
+        SesionCliente sesion, PublicadorEventos eventos)
     {
         string metadata = Encoding.UTF8.GetString(metadataBytes);
         string[] partes = metadata.Split(ProtocolConstants.SEPARATOR);
@@ -699,6 +721,8 @@ class Server
             return;
         }
 
+        await eventos.PublicarAsync(TopologiaEventos.ModeloActualizado, new DatosModelo(idModelo), DateTimeOffset.UtcNow);
+
         // Solo hay imagen anterior para borrar cuando se reemplazó por otra.
         if (!BorrarImagenSiExiste(modificacion.Valor))
         {
@@ -742,7 +766,8 @@ class Server
     }
     
     // Payload: IdModelo. El usuario solicitante es el de la sesión, nunca viaja en el payload.
-    private static async Task ManejarEliminarVehiculoAsync(NetworkStream stream, short cmd, byte[] data, SesionCliente sesion)
+    private static async Task ManejarEliminarVehiculoAsync(
+        NetworkStream stream, short cmd, byte[] data, SesionCliente sesion, PublicadorEventos eventos)
     {
         int idModelo = int.Parse(Encoding.UTF8.GetString(data), CultureInfo.InvariantCulture);
         string usuarioSolicitante = sesion.NombreUsuario!;
@@ -755,6 +780,8 @@ class Server
             await Respuestas.EnviarErrorAsync(stream, cmd, eliminacion.Error);
             return;
         }
+
+        await eventos.PublicarAsync(TopologiaEventos.ModeloEliminado, new DatosModelo(idModelo), DateTimeOffset.UtcNow);
 
         //borra imagen y contempla si no se pudo borrar
         if (!BorrarImagenSiExiste(eliminacion.Valor))

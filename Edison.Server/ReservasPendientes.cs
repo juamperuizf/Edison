@@ -1,4 +1,5 @@
 using Edison.Network.Entities;
+using Edison.Network.Eventos;
 
 namespace Edison.Server;
 
@@ -18,6 +19,7 @@ public sealed class ReservasPendientes
 {
     private readonly TimeSpan _tiempoResolucion;
     private readonly GeneradorComprobantes _comprobantes;
+    private readonly PublicadorEventos _eventos;
     private readonly CancellationToken _apagado;
 
     // Protege los dos diccionarios. Adentro del lock no hay await: se usa solo para registrar,
@@ -27,10 +29,12 @@ public sealed class ReservasPendientes
         new Dictionary<int, CancellationTokenSource>();
     private readonly Dictionary<int, Task> _tareasEnCurso = new Dictionary<int, Task>();
 
-    public ReservasPendientes(TimeSpan tiempoResolucion, GeneradorComprobantes comprobantes, CancellationToken apagado)
+    public ReservasPendientes(
+        TimeSpan tiempoResolucion, GeneradorComprobantes comprobantes, PublicadorEventos eventos, CancellationToken apagado)
     {
         _tiempoResolucion = tiempoResolucion;
         _comprobantes = comprobantes;
+        _eventos = eventos;
         _apagado = apagado;
     }
 
@@ -82,8 +86,11 @@ public sealed class ReservasPendientes
 
             if (r.Ok && r.Valor!.Estado == EstadoReserva.Confirmada)
             {
+                Reserva reserva = r.Valor;
+                await _eventos.PublicarAsync(TopologiaEventos.ReservaConfirmada,
+                    new DatosReserva(reserva.Id, reserva.IdModeloVehiculo), reserva.UltimaActualizacion);
                 Console.WriteLine($"Reserva #{idReserva}: confirmada, se genera el comprobante.");
-                await _comprobantes.GenerarAsync(r.Valor);
+                await _comprobantes.GenerarAsync(reserva);
             }
             else if (r.Ok)
             {

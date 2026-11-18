@@ -6,7 +6,7 @@ Los Dockerfiles construyen servidor y cliente para Linux con .NET 10. Se usa una
 
 1. Instalar y abrir Docker Desktop.
 2. Esperar a que indique **Engine running**. Docker Desktop debe usar **Linux containers**.
-3. Copiar `.env.example` a `.env` y reemplazar `DB_ROOT_PASSWORD` y `DB_PASSWORD` por contraseñas propias. `.env` está ignorado por Git: no subirlo al repositorio.
+3. Copiar `.env.example` a `.env` y definir `DB_ROOT_PASSWORD`, `DB_PASSWORD` y `RABBITMQ_PASSWORD`. Si ya existe un `.env` del Obligatorio 2, conservar las contraseñas de MySQL y agregar `RABBITMQ_PASSWORD`. Git ignora `.env`.
 4. Abrir PowerShell en la raíz del repositorio y comprobar:
 
    ```powershell
@@ -24,13 +24,13 @@ Desde la raíz del repositorio:
 docker compose --profile cliente build
 docker compose up -d servidor
 docker compose ps
-docker compose logs db servidor
+docker compose logs db rabbitmq servidor
 docker compose --profile cliente run --rm cliente
 ```
 
 - `--profile cliente build` construye las dos imágenes de la aplicación a partir del código actual y descarga la imagen SDK de .NET 10 si falta. El primer `up` descarga MySQL 8.4; ambos pasos pueden tardar.
-- `up -d servidor` inicia primero MySQL, espera a que responda a una consulta de prueba y luego inicia el servidor. Publica el puerto 8000 de la PC hacia el contenedor.
-- `ps` permite verificar que `db` esté healthy y `servidor` siga en ejecución. En `logs` debería verse `Escuchando en puerto: 8000`.
+- `up -d servidor` inicia MySQL y RabbitMQ, espera a que estén listos y luego inicia el servidor. Publica el puerto 8000 de la PC hacia el contenedor.
+- `ps` permite verificar que `db` y `rabbitmq` estén healthy y `servidor` siga en ejecución. En `logs` debería verse `Escuchando en puerto: 8000`.
 - `--profile cliente run --rm cliente` crea un cliente interactivo y lo elimina al salir. Se puede abrir otra ventana de PowerShell y ejecutar el mismo comando para un segundo cliente. Cuando pregunte la IP o nombre del servidor, presionar Enter: dentro de Compose, `servidor` se resuelve por la red de Docker.
 
 Para terminar, salir de los clientes con la opción del menú y ejecutar:
@@ -39,7 +39,7 @@ Para terminar, salir de los clientes con la opción del menú y ejecutar:
 docker compose --profile cliente down
 ```
 
-`down` detiene y quita contenedores y red, pero **conserva** las carpetas de `data/` y el volumen `mysql_data`, donde MySQL guarda usuarios, modelos, reservas e historial. No usar `docker compose down -v` si se quieren conservar esos datos.
+`down` detiene y quita contenedores y red. Conserva las carpetas de `data/`, el volumen `mysql_data` y el volumen `rabbitmq_data` con las colas y mensajes de RabbitMQ. La opción `-v` elimina esos volúmenes.
 
 Si se cambia el código, ejecutar otra vez `docker compose --profile cliente build` y `docker compose up -d servidor` antes de probarlo. Si el puerto 8000 de la PC está ocupado, cambiar `HOST_SERVER_PORT` en `.env` (por ejemplo a `8001`) y volver a iniciar. El puerto interno sigue siendo 8000.
 
@@ -74,12 +74,14 @@ Las imágenes ya no se borran automáticamente al iniciar o apagar el servidor. 
 | `ImagesPath` | servidor | `/data/imagenes` | Ruta de imágenes; también admite ruta relativa al ejecutable |
 | `ComprobantesPath` | servidor | `/data/comprobantes` | Ruta de comprobantes de reservas confirmadas; también admite ruta relativa al ejecutable |
 | `DbConnectionString` | servidor | conexión al servicio `db` | Cadena de conexión MySQL; Compose usa `DB_PASSWORD` de `.env` |
+| `RabbitMqHost`, `RabbitMqPort` | servidor | `rabbitmq`, `5672` | Dirección AMQP del broker dentro de Compose |
+| `RabbitMqUser`, `RabbitMqPassword` | servidor | `edison`, `RABBITMQ_PASSWORD` de `.env` | Credenciales del broker |
 | `LocalIp`, `LocalPort` | cliente actual | `0.0.0.0`, `0` | Interfaz local y puerto efímero |
 | `ServerIp` | cliente | `servidor` | Nombre de servicio que resuelve Docker; también acepta una IPv4 manual |
 
 MySQL publica el puerto `3306` del contenedor únicamente en `127.0.0.1:3307` de la PC (o `HOST_DB_PORT` si se cambia en `.env`). No queda expuesto a otras máquinas de la red. No se ponen contraseñas reales en el repositorio ni en los Dockerfiles.
 
-Para ejecutar el servidor fuera de Docker, levantar primero la base con `docker compose up -d db` y definir las variables requeridas en la terminal antes de `dotnet run`. Ejemplo en PowerShell (reemplazar `TU_CLAVE` por el valor de `DB_PASSWORD` de tu `.env`):
+Para ejecutar el servidor fuera de Docker, levantar MySQL y RabbitMQ con `docker compose up -d db rabbitmq` y definir las variables en la terminal antes de `dotnet run`. Reemplazar las contraseñas del ejemplo por `DB_PASSWORD` y `RABBITMQ_PASSWORD` del `.env` y usar los puertos publicados en la PC.
 
 ```powershell
 $env:ServerIp = '0.0.0.0'
@@ -88,6 +90,10 @@ $env:TiempoReservaSegundos = '10'
 $env:ImagesPath = 'Imagenes'
 $env:ComprobantesPath = 'Comprobantes'
 $env:DbConnectionString = 'Server=127.0.0.1;Port=3307;Database=edison;User ID=edison;Password=TU_CLAVE'
+$env:RabbitMqHost = '127.0.0.1'
+$env:RabbitMqPort = '5672'
+$env:RabbitMqUser = 'edison'
+$env:RabbitMqPassword = 'TU_CLAVE_RABBITMQ'
 dotnet run --project Edison.Server
 ```
 
@@ -102,6 +108,26 @@ dotnet run --project Edison.Client
 ```
 
 Si cliente y servidor están en computadoras distintas, la IP manual debe ser la IPv4 alcanzable de la computadora que ejecuta el servidor y el firewall debe permitir el puerto publicado. La IP `0.0.0.0` del mensaje del servidor significa «escuchar en todas las interfaces»; no se ingresa como destino en el cliente.
+
+## Eventos en RabbitMQ
+
+La consola de administración está en `http://localhost:15672`. Ingresar con el usuario `edison` y `RABBITMQ_PASSWORD` del `.env`. `HOST_RABBITMQ_UI_PORT` y `HOST_RABBITMQ_PORT` cambian los puertos publicados en la PC. RabbitMQ usa la contraseña inicial al crear su volumen. Si el volumen ya existe y se cambia la contraseña, también hay que actualizar el usuario en RabbitMQ.
+
+El servidor declara el exchange `edison.eventos` de tipo `topic` y sus colas al arrancar.
+
+| Cola | Claves de enrutamiento |
+| --- | --- |
+| `estadisticas` | `reserva.confirmada`, `reserva.cancelada`, `venta.confirmada` |
+| `comprobantes` | `venta.confirmada` |
+| `catalogo` | `modelo.*`, `reserva.confirmada`, `reserva.cancelada` |
+
+Cada evento lleva `idEvento`, `tipo`, `fechaUtc` y `datos` en JSON. Las reservas llevan sus dos identificadores (`idReserva` e `idModelo`). Las altas, modificaciones y bajas llevan `idModelo`. El catálogo puede usar el aviso para volver a consultar los valores vigentes, incluso cuando se publica una cancelación de una reserva que todavía estaba pendiente.
+
+Después de registrar una venta, el webhook puede llamar a `PublicadorEventos.PublicarVentaAsync(datos, fechaPago)` para publicar su identificador, pago, reserva, modelo, comprador e importe.
+
+Para verificar el enrutamiento con los consumidores apagados, registrar un modelo desde el cliente, confirmar una reserva y cancelarla. En **Queues and Streams** deberían quedar un alta y dos eventos de reserva en `catalogo`, solo los dos eventos de reserva en `estadisticas` y ningún mensaje nuevo en `comprobantes`. Se pueden ver desde **Get messages** con la opción de volver a poner los mensajes en la cola.
+
+El servidor espera confirmación de RabbitMQ después de guardar el cambio en MySQL. Las colas durables y los mensajes persistentes permiten que un consumidor los lea cuando vuelva a arrancar. Si falla la publicación, el servidor registra el error y conserva el cambio en MySQL. Una interrupción entre guardar y publicar puede dejar ese cambio sin evento.
 
 ## Migrar una base del Obligatorio 2
 
