@@ -1,3 +1,4 @@
+using Edison.Pagos.Catalogo;
 using Edison.Pagos.Dtos;
 using Edison.Pagos.Servicios;
 using Microsoft.AspNetCore.Authorization;
@@ -37,6 +38,9 @@ public sealed class SesionesController : ControladorBase
         }
 
         (string token, DateTime expiraUtc) = _tokens.Emitir(credenciales.Usuario);
+        CookieOptions cookie = WebSocketCatalogo.OpcionesCookie(Request);
+        cookie.Expires = expiraUtc;
+        Response.Cookies.Append(WebSocketCatalogo.CookieJwt, token, cookie);
         return Ok(new SesionDto(token, credenciales.Usuario, expiraUtc));
     }
 
@@ -48,6 +52,7 @@ public sealed class SesionesController : ControladorBase
     [Authorize]
     public IActionResult Cerrar()
     {
+        Response.Cookies.Delete(WebSocketCatalogo.CookieJwt, WebSocketCatalogo.OpcionesCookie(Request));
         return NoContent();
     }
 }

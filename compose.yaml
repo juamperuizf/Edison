@@ -124,10 +124,16 @@ services:
       EdisonGrpcUrl: http://servidor:8001
       JwtClave: ${JWT_CLAVE:?Defini JWT_CLAVE en .env (al menos 32 caracteres)}
       JwtMinutos: ${JWT_MINUTOS:-60}
+      RabbitMqHost: rabbitmq
+      RabbitMqPort: 5672
+      RabbitMqUser: edison
+      RabbitMqPassword: ${RABBITMQ_PASSWORD:?Defini RABBITMQ_PASSWORD en .env}
       DbConnectionString: "Server=db;Port=3306;Database=edison_pagos;User ID=edison;Password=${DB_PASSWORD:?Defini DB_PASSWORD en .env}"
       TZ: America/Montevideo
     depends_on:
       db:
+        condition: service_healthy
+      rabbitmq:
         condition: service_healthy
       servidor:
         condition: service_started

@@ -217,7 +217,7 @@ Para empezar de cero alcanza con borrar el volumen (`docker compose down -v`) y 
 
 ## Servidor de pagos
 
-`docker compose up -d pagos` levanta la base, el servidor principal y el servidor de pagos. La API REST queda en `http://127.0.0.1:8100` (o `HOST_PAGOS_PORT`). Antes hay que definir `JWT_CLAVE` en `.env`, con al menos 32 caracteres.
+`docker compose up -d --build pagos` levanta MySQL, RabbitMQ, el servidor principal y Pagos. La página del catálogo y la API REST quedan en `http://127.0.0.1:8100` (o `HOST_PAGOS_PORT`). Antes hay que definir `JWT_CLAVE` en `.env`, con al menos 32 caracteres.
 
 | Variable | Valor de Compose | Uso |
 | --- | --- | --- |
@@ -226,6 +226,7 @@ Para empezar de cero alcanza con borrar el volumen (`docker compose down -v`) y 
 | `JwtClave` | `JWT_CLAVE` de `.env` | Clave con la que se firman los tokens de login (mínimo 32 caracteres) |
 | `JwtMinutos` | `60` | Duración de cada token. Opcional: si falta, 60 |
 | `DbConnectionString` | conexión a la base `edison_pagos` | El servidor de pagos usa su propia base dentro del mismo MySQL |
+| `RabbitMqHost`, `RabbitMqPort`, `RabbitMqUser`, `RabbitMqPassword` | Conexión al servicio `rabbitmq` | Pagos consume los avisos de la cola `catalogo` |
 
 La base `edison_pagos` la crea `db/pagos.sql` cuando el volumen de MySQL está vacío. Sobre un volumen que ya existía hay que ejecutarlo una vez como root (es repetible):
 
@@ -239,4 +240,14 @@ Prueba rápida del login, con un usuario ya registrado desde el cliente de conso
 curl.exe -X POST http://127.0.0.1:8100/api/sesiones -H "Content-Type: application/json" -d '{\"usuario\":\"ana\",\"contrasena\":\"1234\"}'
 ```
 
-La respuesta trae un `token`. Las demás rutas lo esperan en el encabezado `Authorization: Bearer <token>`.
+La respuesta trae un `token`. Las rutas REST protegidas lo esperan en el encabezado `Authorization: Bearer <token>`.
+
+### Catálogo web en vivo
+
+1. Abrir `http://localhost:8100` en el navegador e iniciar sesión con un usuario registrado desde el cliente de consola.
+2. En una segunda terminal, abrir el cliente TCP con `docker compose --profile cliente run --rm cliente`.
+3. Dar de alta o modificar un modelo. También se puede confirmar o cancelar una reserva. Verificar que la página actualiza el nombre, precio y unidades disponibles según corresponda.
+
+La página consulta `GET /api/modelos` en Pagos, que obtiene los datos del servidor principal por gRPC. Pagos consume la cola `catalogo` y envía un aviso por `/ws/catalogo` cada vez que hay cambios. Al recibir un aviso o reconectarse, la página consulta el catálogo de nuevo.
+
+El login entrega el JWT para REST y una cookie `HttpOnly` limitada a `/ws/catalogo` para el navegador. Cerrar sesión elimina la cookie y cierra la conexión de la página.

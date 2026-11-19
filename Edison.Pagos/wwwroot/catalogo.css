@@ -1,0 +1,73 @@
+:root {
+    font-family: system-ui, sans-serif;
+    color: #172b36;
+    background: #f5f8fa;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+[hidden] { display: none !important; }
+
+.contenedor {
+    width: min(100% - 2rem, 66rem);
+    margin-inline: auto;
+}
+
+.barra {
+    background: #fff;
+    border-bottom: 1px solid #d8e2e8;
+}
+
+.barra-contenido, .cuenta, .encabezado-catalogo {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+}
+
+.barra-contenido, .encabezado-catalogo {
+    justify-content: space-between;
+    flex-wrap: wrap;
+}
+
+.barra-contenido { padding-block: 1rem; }
+.marca { font-weight: 750; letter-spacing: .16em; }
+.cuenta { flex-wrap: wrap; }
+main { padding-block: 2.5rem; }
+h1 { margin: 0 0 1.25rem; font-size: clamp(1.6rem, 4vw, 2.25rem); }
+
+.tarjeta {
+    background: white;
+    border: 1px solid #d8e2e8;
+    border-radius: .75rem;
+}
+
+.ingreso {
+    max-width: 26rem;
+    margin-inline: auto;
+    padding: 1.75rem;
+}
+
+form { display: grid; gap: .65rem; }
+label { font-weight: 600; }
+input, button { font: inherit; padding: .65rem .85rem; border-radius: .4rem; }
+input { border: 1px solid #aabac4; min-width: 0; }
+button { border: 1px solid #17644e; background: #17644e; color: white; font-weight: 650; cursor: pointer; }
+button[type="submit"] { margin-top: .65rem; }
+button:disabled { opacity: .6; cursor: wait; }
+button.secundario { color: #17644e; background: white; }
+:focus-visible { outline: 3px solid #3189ac; outline-offset: 2px; }
+
+.encabezado-catalogo { margin-bottom: 1.25rem; }
+.encabezado-catalogo h1 { margin: 0; }
+.estado { color: #536572; font-size: .9rem; }
+.estado.en-vivo { color: #17644e; }
+.error { color: #a22c25; margin-block: .5rem; }
+.contenedor-tabla { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: .85rem 1rem; text-align: left; border-bottom: 1px solid #e4eaee; }
+th { font-size: .85rem; color: #536572; }
+tbody tr:last-child td { border-bottom: 0; }
+.numero { text-align: right; font-variant-numeric: tabular-nums; }
+td.numero { white-space: nowrap; }
+.mensaje { padding-inline: 1rem; color: #536572; }
+.mensaje:empty { display: none; }
