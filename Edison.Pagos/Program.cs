@@ -2,6 +2,7 @@ using System.Configuration;
 using System.Text.Json.Serialization;
 using Edison.Grpc;
 using Edison.Pagos;
+using Edison.Pagos.Catalogo;
 using Edison.Pagos.Datos;
 using Edison.Pagos.Dtos;
 using Edison.Pagos.Servicios;
@@ -9,6 +10,7 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.IdentityModel.Tokens;
 using MySqlConnector;
+using RabbitMQ.Client;
 
 // Servidor de gestión de pagos de EDISON: API REST para el cliente web. Hacia el servidor
 // principal habla por gRPC (consultas y órdenes que necesita resolver en el momento).
@@ -17,10 +19,12 @@ using MySqlConnector;
 // sirve, se avisa qué corregir y el proceso termina, igual que en el servidor principal.
 Configuracion configuracion;
 RepositorioPagos repositorio;
+ConnectionFactory rabbitMq;
 
 try
 {
     configuracion = Configuracion.Leer();
+    rabbitMq = ConsumidorCatalogo.LeerConexion();
     repositorio = new RepositorioPagos(configuracion);
     await repositorio.VerificarConexionAsync();
 }
@@ -49,6 +53,9 @@ builder.Services.AddSingleton(repositorio);
 builder.Services.AddSingleton(tokens);
 builder.Services.AddScoped<ClienteEdison>();
 builder.Services.AddScoped<ServicioPagos>();
+builder.Services.AddSingleton(rabbitMq);
+builder.Services.AddSingleton<CambiosCatalogo>();
+builder.Services.AddHostedService<ConsumidorCatalogo>();
 
 // Cliente gRPC generado a partir de Protos/edison.proto. La fábrica reutiliza la misma conexión
 // HTTP/2 para todas las llamadas.
@@ -99,6 +106,15 @@ builder.Services
         // Por defecto un 401 sale sin cuerpo. Se le pone el mismo formato que al resto de los errores.
         opciones.Events = new JwtBearerEvents
         {
+            OnMessageReceived = contexto =>
+            {
+                if (contexto.Request.Path == WebSocketCatalogo.Ruta &&
+                    !contexto.Request.Headers.ContainsKey("Authorization"))
+                {
+                    contexto.Token = contexto.Request.Cookies[WebSocketCatalogo.CookieJwt];
+                }
+                return Task.CompletedTask;
+            },
             OnChallenge = async contexto =>
             {
                 contexto.HandleResponse();
@@ -131,8 +147,12 @@ app.Use(async (contexto, siguiente) =>
 
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseDefaultFiles();
+app.UseStaticFiles();
+app.UseWebSockets();
 
 app.MapControllers();
+app.MapGet(WebSocketCatalogo.Ruta, WebSocketCatalogo.AtenderAsync).RequireAuthorization();
 app.MapGet("/salud", () => Results.Ok(new { estado = "ok" }));
 
 Console.WriteLine($"Servidor de pagos escuchando en puerto: {configuracion.Puerto}");

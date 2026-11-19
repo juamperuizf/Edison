@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="es">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Catálogo | EDISON</title>
+    <link rel="stylesheet" href="/catalogo.css">
+    <script type="module" src="/catalogo.js"></script>
+</head>
+<body>
+    <header class="barra">
+        <div class="contenedor barra-contenido">
+            <span class="marca">EDISON</span>
+            <div id="cuenta" class="cuenta" hidden>
+                <span id="usuario-activo"></span>
+                <button id="salir" type="button" class="secundario">Cerrar sesión</button>
+            </div>
+        </div>
+    </header>
+
+    <main class="contenedor">
+        <section id="ingreso" class="tarjeta ingreso">
+            <h1>Iniciar sesión</h1>
+            <form id="formulario" method="post" action="/api/sesiones">
+                <label for="usuario">Usuario</label>
+                <input id="usuario" name="usuario" autocomplete="username" required>
+
+                <label for="contrasena">Contraseña</label>
+                <input id="contrasena" name="contrasena" type="password" autocomplete="current-password" required>
+
+                <p id="error-ingreso" class="error" role="status" hidden></p>
+                <button type="submit" id="entrar">Ingresar</button>
+            </form>
+        </section>
+
+        <section id="catalogo" hidden>
+            <div class="encabezado-catalogo">
+                <h1>Catálogo de modelos</h1>
+                <span id="estado-conexion" class="estado" role="status"></span>
+            </div>
+            <p id="error-catalogo" class="error" role="status" hidden></p>
+            <div class="tarjeta contenedor-tabla">
+                <table aria-label="Modelos, precios y disponibilidad">
+                    <thead>
+                        <tr>
+                            <th scope="col">Modelo</th>
+                            <th scope="col" class="numero">Precio</th>
+                            <th scope="col" class="numero">Unidades disponibles</th>
+                        </tr>
+                    </thead>
+                    <tbody id="modelos"></tbody>
+                </table>
+                <p id="mensaje-catalogo" class="mensaje" role="status"></p>
+            </div>
+        </section>
+    </main>
+</body>
+</html>
