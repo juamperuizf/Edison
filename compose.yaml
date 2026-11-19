@@ -11,6 +11,7 @@ services:
     volumes:
       - mysql_data:/var/lib/mysql
       - ./db/init.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./db/pagos.sql:/docker-entrypoint-initdb.d/02-pagos.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql -h 127.0.0.1 -u \"$$MYSQL_USER\" \"$$MYSQL_DATABASE\" -e 'SELECT 1' >/dev/null"]
       interval: 5s
@@ -112,6 +113,26 @@ services:
     tty: true
     depends_on:
       - estadisticas
+
+  pagos:
+    build:
+      context: .
+      dockerfile: Edison.Pagos/Dockerfile
+    environment:
+      HttpPort: 8100
+      # gRPC por la red interna de Compose: el puerto 8001 del servidor no se publica en la PC.
+      EdisonGrpcUrl: http://servidor:8001
+      JwtClave: ${JWT_CLAVE:?Defini JWT_CLAVE en .env (al menos 32 caracteres)}
+      JwtMinutos: ${JWT_MINUTOS:-60}
+      DbConnectionString: "Server=db;Port=3306;Database=edison_pagos;User ID=edison;Password=${DB_PASSWORD:?Defini DB_PASSWORD en .env}"
+      TZ: America/Montevideo
+    depends_on:
+      db:
+        condition: service_healthy
+      servidor:
+        condition: service_started
+    ports:
+      - "${HOST_PAGOS_PORT:-8100}:8100"
 
   cliente:
     profiles: [cliente]
