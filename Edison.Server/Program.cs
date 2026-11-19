@@ -10,6 +10,7 @@ using System.Text;
 using Edison.Network;
 using Edison.Network.Entities;
 using Edison.Network.Eventos;
+using Edison.Server.Http;
 using Edison.Server.Modulos;
 using MySqlConnector;
 using RabbitMQClientException = RabbitMQ.Client.Exceptions.RabbitMQClientException;
@@ -28,6 +29,8 @@ class Server
     {
         IPEndPoint localEndPoint;
         int tiempoReservaSegundos;
+        int puertoGrpc;
+        int puertoHttp;
         int puertoRabbitMq;
         string carpetaComprobantes;
 
@@ -41,6 +44,16 @@ class Server
                 LeerEnteroConfig(ConfigKeys.TiempoReservaSegundos, TIEMPO_RESERVA_SEGUNDOS_MINIMO, int.MaxValue);
             _carpetaImagenes = LeerRutaConfig(ConfigKeys.ImagesPath);
             carpetaComprobantes = LeerRutaConfig(ConfigKeys.ComprobantesPath);
+            puertoGrpc = LeerEnteroConfig(ConfigKeys.GrpcPort, PUERTO_MINIMO, IPEndPoint.MaxPort);
+            puertoHttp = LeerEnteroConfig(ConfigKeys.HttpPort, PUERTO_MINIMO, IPEndPoint.MaxPort);
+
+            if (puerto == puertoGrpc || puerto == puertoHttp || puertoGrpc == puertoHttp)
+            {
+                throw new ConfigurationErrorsException(
+                    $"'{ConfigKeys.ServerPort}', '{ConfigKeys.GrpcPort}' y '{ConfigKeys.HttpPort}' " +
+                    "deben ser tres puertos distintos.");
+            }
+
             puertoRabbitMq = LeerEnteroConfig(ConfigKeys.RabbitMqPort, PUERTO_MINIMO, IPEndPoint.MaxPort);
 
             localEndPoint = new IPEndPoint(ip, puerto);
@@ -107,6 +120,32 @@ class Server
         // el token corta la espera de conexiones, la de cada cliente y la de las reservas pendientes.
         using CancellationTokenSource apagado = new CancellationTokenSource();
         CancellationToken token = apagado.Token;
+
+        // Host web para gRPC y HTTP. Corre en el mismo proceso que el TcpListener: StartAsync deja
+        // a Kestrel escuchando en sus puertos y vuelve enseguida, sin bloquear el bucle de abajo.
+        WebApplication hostHttp = HostHttp.Construir(localEndPoint.Address, puertoGrpc, puertoHttp);
+
+        try
+        {
+            await hostHttp.StartAsync();
+
+            Console.WriteLine($"gRPC escuchando en puerto: {puertoGrpc}");
+            Console.WriteLine($"HTTP escuchando en puerto: {puertoHttp}");
+        }
+        catch (IOException ex)
+        {
+            // Kestrel avisa un puerto ocupado con una IOException (AddressInUseException).
+            Console.WriteLine(
+                $"No se pudo levantar el host web: {ex.Message.TrimEnd('.')}. " +
+                $"Revisá las variables {ConfigKeys.GrpcPort} y {ConfigKeys.HttpPort}.");
+            listener.Stop();
+            await hostHttp.DisposeAsync();
+            return;
+        }
+
+        // Ctrl+C o 'docker stop' los recibe el host web. Se enganchan al mismo token que la 'q',
+        // así las dos formas de apagar siguen un único camino.
+        hostHttp.Lifetime.ApplicationStopping.Register(apagado.Cancel);
 
         // Cada reserva Pendiente se resuelve con su propia tarea (CR5, ver ReservasPendientes).
         TimeSpan tiempoResolucion = TimeSpan.FromSeconds(tiempoReservaSegundos);
@@ -175,11 +214,21 @@ class Server
 
         listener.Stop();
 
+        // Deja de aceptar llamadas gRPC/HTTP y espera a que terminen las que están en curso.
+        await hostHttp.StopAsync();
+        await hostHttp.DisposeAsync();
+
         // Esperamos a que terminen las tareas de clientes y de fondo. Las reservas van después de los
         // clientes: un cliente que estaba terminando un pedido de reserva todavía puede programar una.
         await Task.WhenAll(tareasClientes);
         await reservasPendientes.EsperarTodasAsync();
-        await tareaConsola;
+
+        // Si el apagado vino por Ctrl+C o 'docker stop', la tarea de consola sigue bloqueada en
+        // ReadLine y no hay forma de despertarla: no se la espera, termina con el proceso.
+        if (tareaConsola.IsCompleted)
+        {
+            await tareaConsola;
+        }
 
         Console.WriteLine("Servidor detenido.");
     }
