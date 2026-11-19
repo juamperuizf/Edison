@@ -1,4 +1,5 @@
 using System.Globalization;
+using Edison.Network.Estadisticas;
 
 namespace Edison.Estadisticas;
 
