@@ -185,7 +185,23 @@ El puerto local por defecto es 8081. Se cambia con `HOST_ESTADISTICAS_PORT` en `
 - `desde` y `hasta` son opcionales y filtran por fecha de pago UTC con formato `yyyy-MM-dd`. Ambos días se incluyen. `top` es opcional y limita las filas del ranking. Los totales corresponden a todas las ventas del período.
 - Importar la colección `Documentacion/Postman/EDISON-Estadisticas.postman_collection.json` para probar estas consultas. Se pueden cambiar `estadisticasUrl`, `idModelo`, `desde` y `hasta` en las variables de colección.
 
-Los totales se consultan en MySQL. El consumidor de RabbitMQ recibe los avisos de reservas y ventas y registra el ID del modelo afectado.
+Los totales se consultan en MySQL. El consumidor de RabbitMQ recibe los avisos de reservas y ventas y señala a las conexiones WebSocket que siguen ese modelo.
+
+## Cliente administrativo
+
+```powershell
+docker compose up -d --build servidor estadisticas
+docker compose --profile admin run --build --rm admin
+```
+
+- **Estadísticas en vivo.** Ingresar el ID de un modelo existente. La consola muestra sus cifras actuales y las actualiza cuando se confirma, cancela o vende una reserva de ese modelo. Presionar Enter para volver al menú.
+- **Estadísticas generales.** Ingresar las fechas UTC y el límite del ranking que interesen. Dejar vacío cualquier filtro que no se quiera aplicar.
+
+Para la demo, abrir el cliente TCP en otra terminal con `docker compose --profile cliente run --rm cliente`. Registrar un modelo, seleccionarlo en el cliente administrativo y confirmar o cancelar una reserva desde el cliente TCP. Se pueden abrir varias consolas administrativas a la vez.
+
+El cliente usa `http://estadisticas:8080` dentro de Compose. Para ejecutarlo directamente en Windows, arrancar Estadísticas y ejecutar `dotnet run --project Edison.Admin`. La dirección por defecto es `http://127.0.0.1:8081`. Si se cambió el puerto publicado, definir `EstadisticasUrl` en la terminal con la URL correspondiente.
+
+La conexión en vivo usa `ws://localhost:8081/ws/estadisticas/modelos/{id}` desde la PC. Se puede inspeccionar con una conexión WebSocket de Postman. El primer mensaje es el estado actual del modelo en JSON. Los siguientes mensajes tienen los mismos campos que la consulta REST por modelo. Un aviso de RabbitMQ lleva a consultar MySQL de nuevo, así que los datos enviados corresponden al estado vigente cuando se hace la consulta.
 
 ## Migrar una base del Obligatorio 2
 

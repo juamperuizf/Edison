@@ -102,6 +102,18 @@ services:
     ports:
       - "127.0.0.1:${HOST_ESTADISTICAS_PORT:-8081}:8080"
 
+  admin:
+    profiles: [admin]
+    build:
+      context: .
+      dockerfile: Edison.Admin/Dockerfile
+    environment:
+      EstadisticasUrl: http://estadisticas:8080
+    stdin_open: true
+    tty: true
+    depends_on:
+      - estadisticas
+
   pagos:
     build:
       context: .

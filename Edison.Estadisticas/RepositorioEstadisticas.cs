@@ -1,15 +1,8 @@
 using Edison.Network.Entities;
+using Edison.Network.Estadisticas;
 using MySqlConnector;
 
 namespace Edison.Estadisticas;
-
-internal sealed record EstadisticasModelo(
-    int IdModelo, string NombreModelo, long ReservasConfirmadas, long VentasAcreditadas, decimal TotalFacturado);
-
-internal sealed record ModeloEnRanking(int IdModelo, string NombreModelo, long VentasAcreditadas, decimal TotalFacturado);
-
-internal sealed record EstadisticasGenerales(
-    long VentasAcreditadas, decimal TotalFacturado, IReadOnlyList<ModeloEnRanking> Ranking);
 
 internal sealed class RepositorioEstadisticas(string cadenaConexion)
 {
