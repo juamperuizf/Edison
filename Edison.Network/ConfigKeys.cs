@@ -12,4 +12,8 @@ public class ConfigKeys
     public const string DbConnectionString = "DbConnectionString";
     public const string GrpcPort = "GrpcPort";
     public const string HttpPort = "HttpPort";
+    public const string RabbitMqHost = "RabbitMqHost";
+    public const string RabbitMqPort = "RabbitMqPort";
+    public const string RabbitMqUser = "RabbitMqUser";
+    public const string RabbitMqPassword = "RabbitMqPassword";
 }

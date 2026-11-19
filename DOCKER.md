@@ -6,7 +6,7 @@ Los Dockerfiles construyen servidor y cliente para Linux con .NET 10. Se usa una
 
 1. Instalar y abrir Docker Desktop.
 2. Esperar a que indique **Engine running**. Docker Desktop debe usar **Linux containers**.
-3. Copiar `.env.example` a `.env` y reemplazar `DB_ROOT_PASSWORD` y `DB_PASSWORD` por contraseñas propias. `.env` está ignorado por Git: no subirlo al repositorio.
+3. Copiar `.env.example` a `.env` y definir `DB_ROOT_PASSWORD`, `DB_PASSWORD` y `RABBITMQ_PASSWORD`. Si ya existe un `.env` del Obligatorio 2, conservar las contraseñas de MySQL y agregar `RABBITMQ_PASSWORD`. Git ignora `.env`.
 4. Abrir PowerShell en la raíz del repositorio y comprobar:
 
    ```powershell
@@ -22,15 +22,15 @@ Desde la raíz del repositorio:
 
 ```powershell
 docker compose --profile cliente build
-docker compose up -d servidor
+docker compose up -d servidor comprobantes estadisticas
 docker compose ps
-docker compose logs db servidor
+docker compose logs db rabbitmq servidor comprobantes estadisticas
 docker compose --profile cliente run --rm cliente
 ```
 
-- `--profile cliente build` construye las dos imágenes de la aplicación a partir del código actual y descarga la imagen SDK de .NET 10 si falta. El primer `up` descarga MySQL 8.4; ambos pasos pueden tardar.
-- `up -d servidor` inicia primero MySQL, espera a que responda a una consulta de prueba y luego inicia el servidor. Publica el puerto 8000 de la PC hacia el contenedor.
-- `ps` permite verificar que `db` esté healthy y `servidor` siga en ejecución. En `logs` debería verse `Escuchando en puerto: 8000`.
+- `--profile cliente build` construye las imágenes de las aplicaciones. Descarga la imagen SDK de .NET 10 si falta.
+- `up -d servidor comprobantes estadisticas` inicia MySQL y RabbitMQ, espera a que estén listos y arranca las aplicaciones. Publica el puerto 8000 de la PC para el cliente TCP.
+- `ps` muestra si los servicios ya están listos. El servidor registra `Escuchando en puerto: 8000` y el servicio de comprobantes registra `Escuchando la cola comprobantes.`.
 - `--profile cliente run --rm cliente` crea un cliente interactivo y lo elimina al salir. Se puede abrir otra ventana de PowerShell y ejecutar el mismo comando para un segundo cliente. Cuando pregunte la IP o nombre del servidor, presionar Enter: dentro de Compose, `servidor` se resuelve por la red de Docker.
 
 Para terminar, salir de los clientes con la opción del menú y ejecutar:
@@ -39,9 +39,9 @@ Para terminar, salir de los clientes con la opción del menú y ejecutar:
 docker compose --profile cliente down
 ```
 
-`down` detiene y quita contenedores y red, pero **conserva** las carpetas de `data/` y el volumen `mysql_data`, donde MySQL guarda usuarios, modelos, reservas e historial. No usar `docker compose down -v` si se quieren conservar esos datos.
+`down` detiene y quita contenedores y red. Conserva las carpetas de `data/`, el volumen `mysql_data` y el volumen `rabbitmq_data` con las colas y mensajes de RabbitMQ. La opción `-v` elimina esos volúmenes.
 
-Si se cambia el código, ejecutar otra vez `docker compose --profile cliente build` y `docker compose up -d servidor` antes de probarlo. Si el puerto 8000 de la PC está ocupado, cambiar `HOST_SERVER_PORT` en `.env` (por ejemplo a `8001`) y volver a iniciar. El puerto interno sigue siendo 8000.
+Si se cambia el código, ejecutar otra vez `docker compose --profile cliente build` y `docker compose up -d servidor comprobantes estadisticas` antes de probarlo. Si el puerto 8000 de la PC está ocupado, cambiar `HOST_SERVER_PORT` en `.env` (por ejemplo a `8001`) y volver a iniciar. El puerto interno sigue siendo 8000.
 
 El esquema inicial está en `db/init.sql`. La imagen oficial de MySQL lo ejecuta **solo cuando `mysql_data` está vacío**. Cambiar ese archivo después no actualiza automáticamente una base ya creada; los cambios futuros requieren una migración explícita. Cambiar las contraseñas en `.env` tampoco altera las credenciales de una base ya inicializada.
 
@@ -53,6 +53,7 @@ Compose monta carpetas del repositorio en los contenedores:
 | --- | --- | --- |
 | `data/imagenes` | `/data/imagenes` del servidor | Imágenes guardadas de los modelos |
 | `data/comprobantes` | `/data/comprobantes` del servidor | Comprobantes: un `comprobante-reserva-N.txt` por cada reserva confirmada |
+| `data/comprobantes-venta` | `/data/comprobantes-venta` de Comprobantes | Un `comprobante-venta-N.txt` por venta, donde `N` es el ID de venta |
 | `data/subidas` | `/data/subidas` del cliente | Archivos que el cliente puede subir |
 | `data/descargas` | `/data/descargas` del cliente | Imágenes descargadas por el cliente |
 
@@ -76,6 +77,8 @@ Las imágenes ya no se borran automáticamente al iniciar o apagar el servidor. 
 | `DbConnectionString` | servidor | conexión al servicio `db` | Cadena de conexión MySQL; Compose usa `DB_PASSWORD` de `.env` |
 | `GrpcPort` | servidor | `8001` | Puerto gRPC (HTTP/2) para los otros servicios de EDISON. No se publica en la PC |
 | `HttpPort` | servidor | `8002` | Puerto HTTP/1.1 del servidor principal. Se publica solo en `127.0.0.1` |
+| `RabbitMqHost`, `RabbitMqPort` | servidor | `rabbitmq`, `5672` | Dirección AMQP del broker dentro de Compose |
+| `RabbitMqUser`, `RabbitMqPassword` | servidor | `edison`, `RABBITMQ_PASSWORD` de `.env` | Credenciales del broker |
 | `LocalIp`, `LocalPort` | cliente actual | `0.0.0.0`, `0` | Interfaz local y puerto efímero |
 | `ServerIp` | cliente | `servidor` | Nombre de servicio que resuelve Docker; también acepta una IPv4 manual |
 
@@ -83,7 +86,7 @@ El servidor principal escucha en tres puertos: `ServerPort` para el protocolo TC
 
 MySQL publica el puerto `3306` del contenedor únicamente en `127.0.0.1:3307` de la PC (o `HOST_DB_PORT` si se cambia en `.env`). No queda expuesto a otras máquinas de la red. No se ponen contraseñas reales en el repositorio ni en los Dockerfiles.
 
-Para ejecutar el servidor fuera de Docker, levantar primero la base con `docker compose up -d db` y definir las variables requeridas en la terminal antes de `dotnet run`. Ejemplo en PowerShell (reemplazar `TU_CLAVE` por el valor de `DB_PASSWORD` de tu `.env`):
+Para ejecutar el servidor fuera de Docker, levantar MySQL y RabbitMQ con `docker compose up -d db rabbitmq` y definir las variables en la terminal antes de `dotnet run`. Reemplazar las contraseñas del ejemplo por `DB_PASSWORD` y `RABBITMQ_PASSWORD` del `.env` y usar los puertos publicados en la PC.
 
 ```powershell
 $env:ServerIp = '0.0.0.0'
@@ -94,6 +97,10 @@ $env:ComprobantesPath = 'Comprobantes'
 $env:GrpcPort = '8001'
 $env:HttpPort = '8002'
 $env:DbConnectionString = 'Server=127.0.0.1;Port=3307;Database=edison;User ID=edison;Password=TU_CLAVE'
+$env:RabbitMqHost = '127.0.0.1'
+$env:RabbitMqPort = '5672'
+$env:RabbitMqUser = 'edison'
+$env:RabbitMqPassword = 'TU_CLAVE_RABBITMQ'
 dotnet run --project Edison.Server
 ```
 
@@ -108,6 +115,77 @@ dotnet run --project Edison.Client
 ```
 
 Si cliente y servidor están en computadoras distintas, la IP manual debe ser la IPv4 alcanzable de la computadora que ejecuta el servidor y el firewall debe permitir el puerto publicado. La IP `0.0.0.0` del mensaje del servidor significa «escuchar en todas las interfaces»; no se ingresa como destino en el cliente.
+
+## Eventos en RabbitMQ
+
+La consola de administración está en `http://localhost:15672`. Ingresar con el usuario `edison` y `RABBITMQ_PASSWORD` del `.env`. `HOST_RABBITMQ_UI_PORT` y `HOST_RABBITMQ_PORT` cambian los puertos publicados en la PC. RabbitMQ usa la contraseña inicial al crear su volumen. Si el volumen ya existe y se cambia la contraseña, también hay que actualizar el usuario en RabbitMQ.
+
+El servidor declara el exchange `edison.eventos` de tipo `topic` y sus colas al arrancar.
+
+| Cola | Claves de enrutamiento |
+| --- | --- |
+| `estadisticas` | `reserva.confirmada`, `reserva.cancelada`, `venta.confirmada` |
+| `comprobantes` | `venta.confirmada` |
+| `catalogo` | `modelo.*`, `reserva.confirmada`, `reserva.cancelada` |
+
+Cada evento lleva `idEvento`, `tipo`, `fechaUtc` y `datos` en JSON. Las reservas llevan sus dos identificadores (`idReserva` e `idModelo`). Las altas, modificaciones y bajas llevan `idModelo`. El catálogo puede usar el aviso para volver a consultar los valores vigentes, incluso cuando se publica una cancelación de una reserva que todavía estaba pendiente.
+
+Después de registrar una venta, el webhook puede llamar a `PublicadorEventos.PublicarVentaAsync(datos, fechaPago)` para publicar su identificador, pago, reserva, modelo, comprador e importe.
+
+Para verificar el enrutamiento con los consumidores apagados, registrar un modelo desde el cliente, confirmar una reserva y cancelarla. En **Queues and Streams** deberían quedar un alta y dos eventos de reserva en `catalogo`, solo los dos eventos de reserva en `estadisticas` y ningún mensaje nuevo en `comprobantes`. Se pueden ver desde **Get messages** con la opción de volver a poner los mensajes en la cola.
+
+El servidor espera confirmación de RabbitMQ después de guardar el cambio en MySQL. Las colas durables y los mensajes persistentes permiten que un consumidor los lea cuando vuelva a arrancar. Si falla la publicación, el servidor registra el error y conserva el cambio en MySQL. Una interrupción entre guardar y publicar puede dejar ese cambio sin evento.
+
+## Comprobantes de venta en paralelo
+
+`Edison.Comprobantes` consume `venta.confirmada` y genera un archivo de texto con el vehículo, el comprador, el importe y la fecha de pago en UTC. Todas las instancias consumen de la cola `comprobantes` y comparten la carpeta del host. En Docker se puede cambiar manualmente la cantidad de instancias:
+
+```powershell
+docker compose up -d --build --scale comprobantes=2 comprobantes
+docker compose ps comprobantes
+docker compose logs comprobantes
+```
+
+En un entorno de prueba, publicar varios eventos `venta.confirmada` sobre `edison.eventos` desde la interfaz de RabbitMQ. Usar la misma clave de enrutamiento y un `idVenta` distinto para cada venta. Ejemplo de cuerpo:
+
+```json
+{
+  "idEvento": "b557188b-d19a-4a45-b30f-01906cbeb400",
+  "tipo": "venta.confirmada",
+  "fechaUtc": "2026-11-18T14:30:00Z",
+  "datos": {
+    "idVenta": 12,
+    "idPago": 20,
+    "idReserva": 34,
+    "idModelo": 5,
+    "nombreModelo": "Modelo de prueba",
+    "comprador": "comprador-prueba",
+    "importe": 23000.50
+  }
+}
+```
+
+Los logs muestran qué instancia generó cada archivo. Reenviar una venta con el mismo `idVenta` conserva el archivo existente. Si escribir falla, la instancia espera dos segundos y devuelve el mensaje a la cola para reintentar. Un mensaje con JSON o datos inválidos se registra y se descarta. Los archivos completos quedan en `data/comprobantes-venta`. Se pueden quitar archivos `.part` que hayan quedado tras un cierre forzado cuando estén detenidas todas las instancias de Comprobantes.
+
+Para ejecutar Comprobantes fuera de Docker, usar las variables `RabbitMqHost`, `RabbitMqPort`, `RabbitMqUser` y `RabbitMqPassword` del ejemplo anterior y definir `ComprobantesPath` con una carpeta para comprobantes de venta. Ejecutar `dotnet run --project Edison.Comprobantes`.
+
+## Consultar estadísticas comerciales
+
+```powershell
+docker compose up -d --build estadisticas
+Invoke-RestMethod 'http://localhost:8081/api/estadisticas/modelos/1'
+Invoke-RestMethod 'http://localhost:8081/api/estadisticas/general'
+Invoke-RestMethod 'http://localhost:8081/api/estadisticas/general?desde=2026-11-01&hasta=2026-11-30&top=3'
+```
+
+El puerto local por defecto es 8081. Se cambia con `HOST_ESTADISTICAS_PORT` en `.env`. Dentro de Compose la dirección es `http://estadisticas:8080`. Reemplazar `1` por el ID de un modelo existente.
+
+- La consulta por modelo devuelve las reservas que están en estado `Confirmada`, las ventas acreditadas y su importe total. Si el modelo no existe devuelve HTTP 404. Si existe y todavía no tuvo actividad, las cantidades e importes son cero.
+- La consulta general devuelve la cantidad de ventas acreditadas, el total facturado y el ranking por cantidad vendida. En un empate se ordena por ID de modelo.
+- `desde` y `hasta` son opcionales y filtran por fecha de pago UTC con formato `yyyy-MM-dd`. Ambos días se incluyen. `top` es opcional y limita las filas del ranking. Los totales corresponden a todas las ventas del período.
+- Importar la colección `Documentacion/Postman/EDISON-Estadisticas.postman_collection.json` para probar estas consultas. Se pueden cambiar `estadisticasUrl`, `idModelo`, `desde` y `hasta` en las variables de colección.
+
+Los totales se consultan en MySQL. El consumidor de RabbitMQ recibe los avisos de reservas y ventas y registra el ID del modelo afectado.
 
 ## Migrar una base del Obligatorio 2
 

@@ -1,0 +1,45 @@
+{
+  "info": {
+    "name": "EDISON - Estadísticas",
+    "description": "Consultas REST del servicio de estadísticas comerciales.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "estadisticasUrl", "value": "http://localhost:8081" },
+    { "key": "idModelo", "value": "1" },
+    { "key": "desde", "value": "2026-11-01" },
+    { "key": "hasta", "value": "2026-11-30" }
+  ],
+  "item": [
+    {
+      "name": "Estadísticas por modelo",
+      "request": {
+        "method": "GET",
+        "url": "{{estadisticasUrl}}/api/estadisticas/modelos/{{idModelo}}"
+      }
+    },
+    {
+      "name": "Estadísticas generales",
+      "request": {
+        "method": "GET",
+        "url": "{{estadisticasUrl}}/api/estadisticas/general"
+      }
+    },
+    {
+      "name": "Estadísticas generales filtradas",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{estadisticasUrl}}/api/estadisticas/general?desde={{desde}}&hasta={{hasta}}&top=3",
+          "host": ["{{estadisticasUrl}}"],
+          "path": ["api", "estadisticas", "general"],
+          "query": [
+            { "key": "desde", "value": "{{desde}}" },
+            { "key": "hasta", "value": "{{hasta}}" },
+            { "key": "top", "value": "3" }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -18,6 +18,24 @@ services:
       retries: 20
       start_period: 30s
 
+  rabbitmq:
+    image: rabbitmq:4-management
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: edison
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Defini RABBITMQ_PASSWORD en .env}
+    ports:
+      - "127.0.0.1:${HOST_RABBITMQ_PORT:-5672}:5672"
+      - "127.0.0.1:${HOST_RABBITMQ_UI_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+
   servidor:
     build:
       context: .
@@ -31,9 +49,15 @@ services:
       ImagesPath: /data/imagenes
       ComprobantesPath: /data/comprobantes
       DbConnectionString: "Server=db;Port=3306;Database=edison;User ID=edison;Password=${DB_PASSWORD:?Defini DB_PASSWORD en .env}"
+      RabbitMqHost: rabbitmq
+      RabbitMqPort: 5672
+      RabbitMqUser: edison
+      RabbitMqPassword: ${RABBITMQ_PASSWORD:?Defini RABBITMQ_PASSWORD en .env}
       TZ: America/Montevideo
     depends_on:
       db:
+        condition: service_healthy
+      rabbitmq:
         condition: service_healthy
     ports:
       - "${HOST_SERVER_PORT:-8000}:8000"
@@ -42,6 +66,40 @@ services:
     volumes:
       - ./data/imagenes:/data/imagenes
       - ./data/comprobantes:/data/comprobantes
+
+  comprobantes:
+    build:
+      context: .
+      dockerfile: Edison.Comprobantes/Dockerfile
+    environment:
+      RabbitMqHost: rabbitmq
+      RabbitMqPort: 5672
+      RabbitMqUser: edison
+      RabbitMqPassword: ${RABBITMQ_PASSWORD:?Defini RABBITMQ_PASSWORD en .env}
+      ComprobantesPath: /data/comprobantes-venta
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+      - ./data/comprobantes-venta:/data/comprobantes-venta
+
+  estadisticas:
+    build:
+      context: .
+      dockerfile: Edison.Estadisticas/Dockerfile
+    environment:
+      DbConnectionString: "Server=db;Port=3306;Database=edison;User ID=edison;Password=${DB_PASSWORD:?Defini DB_PASSWORD en .env}"
+      RabbitMqHost: rabbitmq
+      RabbitMqPort: 5672
+      RabbitMqUser: edison
+      RabbitMqPassword: ${RABBITMQ_PASSWORD:?Defini RABBITMQ_PASSWORD en .env}
+    depends_on:
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${HOST_ESTADISTICAS_PORT:-8081}:8080"
 
   cliente:
     profiles: [cliente]
@@ -64,3 +122,4 @@ services:
 
 volumes:
   mysql_data:
+  rabbitmq_data:
