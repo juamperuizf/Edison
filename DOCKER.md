@@ -198,3 +198,29 @@ Get-Content db/migraciones/001_obligatorio3_ventas.sql | docker compose exec -T 
 Las reservas que ya existían toman el precio actual de su modelo. El script no es repetible: si se corre dos veces falla en el primer `ALTER TABLE` sin modificar nada.
 
 Para empezar de cero alcanza con borrar el volumen (`docker compose down -v`) y volver a levantar: `init.sql` ya crea el esquema nuevo.
+
+## Servidor de pagos
+
+`docker compose up -d pagos` levanta la base, el servidor principal y el servidor de pagos. La API REST queda en `http://127.0.0.1:8100` (o `HOST_PAGOS_PORT`). Antes hay que definir `JWT_CLAVE` en `.env`, con al menos 32 caracteres.
+
+| Variable | Valor de Compose | Uso |
+| --- | --- | --- |
+| `HttpPort` | `8100` | Puerto HTTP de la API REST |
+| `EdisonGrpcUrl` | `http://servidor:8001` | Dirección gRPC del servidor principal, por la red interna de Compose |
+| `JwtClave` | `JWT_CLAVE` de `.env` | Clave con la que se firman los tokens de login (mínimo 32 caracteres) |
+| `JwtMinutos` | `60` | Duración de cada token. Opcional: si falta, 60 |
+| `DbConnectionString` | conexión a la base `edison_pagos` | El servidor de pagos usa su propia base dentro del mismo MySQL |
+
+La base `edison_pagos` la crea `db/pagos.sql` cuando el volumen de MySQL está vacío. Sobre un volumen que ya existía hay que ejecutarlo una vez como root (es repetible):
+
+```powershell
+Get-Content db/pagos.sql | docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root'
+```
+
+Prueba rápida del login, con un usuario ya registrado desde el cliente de consola:
+
+```powershell
+curl.exe -X POST http://127.0.0.1:8100/api/sesiones -H "Content-Type: application/json" -d '{\"usuario\":\"ana\",\"contrasena\":\"1234\"}'
+```
+
+La respuesta trae un `token`. Las demás rutas lo esperan en el encabezado `Authorization: Bearer <token>`.

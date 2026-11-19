@@ -16,4 +16,9 @@ public class ConfigKeys
     public const string RabbitMqPort = "RabbitMqPort";
     public const string RabbitMqUser = "RabbitMqUser";
     public const string RabbitMqPassword = "RabbitMqPassword";
+
+    // Servidor de pagos
+    public const string EdisonGrpcUrl = "EdisonGrpcUrl";
+    public const string JwtClave = "JwtClave";
+    public const string JwtMinutos = "JwtMinutos";
 }
