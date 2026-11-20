@@ -44,6 +44,10 @@ WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
 // Solo advertencias y errores del framework: la consola queda para los mensajes propios.
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
 
+// ASP.NET avisa que sus claves de "data protection" no se guardan fuera del contenedor. Esas
+// claves son para cookies y formularios, que este servidor no usa: el aviso no aplica.
+builder.Logging.AddFilter("Microsoft.AspNetCore.DataProtection", LogLevel.Error);
+
 builder.WebHost.ConfigureKestrel(opciones => opciones.ListenAnyIP(configuracion.Puerto));
 
 ServicioTokens tokens = new ServicioTokens(configuracion);

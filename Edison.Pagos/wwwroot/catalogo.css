@@ -71,3 +71,12 @@ tbody tr:last-child td { border-bottom: 0; }
 td.numero { white-space: nowrap; }
 .mensaje { padding-inline: 1rem; color: #536572; }
 .mensaje:empty { display: none; }
+
+#mis-pagos { margin-top: 2.5rem; }
+h2 { margin: 2rem 0 1rem; font-size: 1.35rem; }
+.encabezado-catalogo h2 { margin: 0; }
+.aviso { color: #17644e; margin-block: .5rem; }
+td.acciones { text-align: right; white-space: nowrap; }
+.acciones button { padding: .35rem .7rem; font-size: .9rem; }
+.acciones button + button { margin-left: .5rem; }
+.oculto { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }

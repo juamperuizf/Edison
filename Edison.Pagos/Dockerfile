@@ -16,7 +16,9 @@ FROM mcr.microsoft.com/dotnet/aspnet:10.0
 WORKDIR /app
 COPY --from=build /app .
 
-ENV HttpPort=8100 \
+# La imagen base define ASPNETCORE_HTTP_PORTS=8080. Se vacía porque el puerto lo fija HttpPort.
+ENV ASPNETCORE_HTTP_PORTS= \
+    HttpPort=8100 \
     EdisonGrpcUrl=http://servidor:8001 \
     TZ=America/Montevideo
 
