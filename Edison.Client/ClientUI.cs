@@ -492,10 +492,12 @@ public class ClientUI
     {
         List<Reserva> reservas = await _servicio.MisReservasAsync();
 
-        // Solo se ofrecen las que el servidor permite cancelar
+        // Solo se ofrecen las que el servidor permite cancelar: Pendientes o Confirmadas, y sin un
+        // pago en curso. Las Vendidas ya tienen su pago acreditado y tampoco se cancelan.
         List<Reserva> cancelables = reservas
-            .Where(r => r.Estado == EstadoReserva.Pendiente ||
-                        r.Estado == EstadoReserva.Confirmada)
+            .Where(r => (r.Estado == EstadoReserva.Pendiente ||
+                         r.Estado == EstadoReserva.Confirmada) &&
+                        !r.PagoEnCurso)
             .ToList();
 
         Console.WriteLine();
@@ -529,8 +531,14 @@ public class ClientUI
         string actualizada = reserva.UltimaActualizacion.ToString(
             FORMATO_FECHA_HORA, CultureInfo.InvariantCulture);
 
-        return $"#{reserva.Id} - {reserva.NombreModelo} - solicitada {solicitada} - " +
-               $"{reserva.Estado} - última actualización {actualizada}";
+        // El precio es el que tenía el modelo al reservar, no el actual del catálogo.
+        string precio = reserva.Precio.ToString("0.00", CultureInfo.InvariantCulture);
+        string estado = reserva.PagoEnCurso
+            ? $"{reserva.Estado} (pago en curso)"
+            : reserva.Estado.ToString();
+
+        return $"#{reserva.Id} - {reserva.NombreModelo} - ${precio} - solicitada {solicitada} - " +
+               $"{estado} - última actualización {actualizada}";
     }
 
     private async Task AltaVehiculoAsync(string usuario)
