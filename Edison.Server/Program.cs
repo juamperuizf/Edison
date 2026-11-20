@@ -126,7 +126,7 @@ class Server
         // Host web para gRPC y HTTP. Corre en el mismo proceso que el TcpListener: StartAsync deja
         // a Kestrel escuchando en sus puertos y vuelve enseguida, sin bloquear el bucle de abajo.
         WebApplication hostHttp = HostHttp.Construir(
-            localEndPoint.Address, puertoGrpc, puertoHttp, tokenWebhookPagos);
+            localEndPoint.Address, puertoGrpc, puertoHttp, tokenWebhookPagos, eventos);
 
         try
         {

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Edison.Network.Eventos;
 
 namespace Edison.Server.Http;
 
@@ -16,7 +17,7 @@ internal static class WebhookPagos
     // El que llama tiene que mandar este encabezado con el token compartido.
     public const string ENCABEZADO_TOKEN = "X-Webhook-Token";
 
-    public static void Mapear(WebApplication app, string tokenEsperado)
+    public static void Mapear(WebApplication app, string tokenEsperado, PublicadorEventos eventos)
     {
         byte[] esperado = Encoding.UTF8.GetBytes(tokenEsperado);
 
@@ -43,15 +44,16 @@ internal static class WebhookPagos
             switch (resultado.Estado)
             {
                 case EstadoRegistroVenta.Creada:
+                    Venta venta = resultado.Venta!;
                     Console.WriteLine(
-                        $"Venta #{resultado.Venta!.Id}: reserva #{resultado.Venta.IdReserva} " +
-                        $"vendida por el pago #{resultado.Venta.IdPago}.");
+                        $"Venta #{venta.Id}: reserva #{venta.IdReserva} vendida por el pago #{venta.IdPago}.");
 
-                    // SP2: acá se publica el evento venta.confirmada en RabbitMQ. Va solo en este
-                    // caso: una notificación repetida no tiene que repetir el evento.
+                    await eventos.PublicarVentaAsync(
+                        new DatosVenta(venta.Id, venta.IdPago, venta.IdReserva, venta.IdModeloVehiculo,
+                            venta.NombreModelo, venta.NombreUsuario, venta.Importe),
+                        venta.FechaPagoUtc);
 
-                    return Results.Created(
-                        $"{RUTA}/{resultado.Venta.IdPago}", ACuerpo(resultado.Venta, false));
+                    return Results.Created($"{RUTA}/{venta.IdPago}", ACuerpo(venta, false));
 
                 case EstadoRegistroVenta.YaRegistrada:
                     // Idempotencia: la misma notificación responde bien y devuelve la misma venta,
