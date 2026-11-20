@@ -18,7 +18,7 @@ internal static class HostHttp
     public const string RUTA_SALUD = "/salud";
 
     public static WebApplication Construir(
-        IPAddress ip, int puertoGrpc, int puertoHttp, string tokenWebhookPagos)
+        IPAddress ip, int puertoGrpc, int puertoHttp, string tokenWebhookPagos, PublicadorEventos eventos)
     {
         WebApplicationBuilder builder = WebApplication.CreateBuilder();
 
@@ -38,7 +38,7 @@ internal static class HostHttp
 
         app.MapGrpcService<ServicioEdisonGrpc>();
         app.MapGet(RUTA_SALUD, () => Results.Ok(new { estado = "ok" }));
-        WebhookPagos.Mapear(app, tokenWebhookPagos);
+        WebhookPagos.Mapear(app, tokenWebhookPagos, eventos);
 
         return app;
     }

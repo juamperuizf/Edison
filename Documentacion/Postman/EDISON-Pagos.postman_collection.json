@@ -1,0 +1,261 @@
+{
+  "info": {
+    "name": "EDISON - Pagos y ventas",
+    "description": "Registrar una reserva por el cliente TCP, esperar su confirmación y completar idReserva. Usar credenciales y el token del webhook del entorno local de prueba.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "pagosUrl",
+      "value": "http://127.0.0.1:8100"
+    },
+    {
+      "key": "servidorUrl",
+      "value": "http://127.0.0.1:8002"
+    },
+    {
+      "key": "usuario",
+      "value": ""
+    },
+    {
+      "key": "contrasena",
+      "value": ""
+    },
+    {
+      "key": "token",
+      "value": ""
+    },
+    {
+      "key": "webhookToken",
+      "value": ""
+    },
+    {
+      "key": "idReserva",
+      "value": ""
+    },
+    {
+      "key": "idPago",
+      "value": ""
+    },
+    {
+      "key": "importe",
+      "value": ""
+    },
+    {
+      "key": "fechaPago",
+      "value": ""
+    },
+    {
+      "key": "resultadoPago",
+      "value": "Acreditado"
+    }
+  ],
+  "item": [
+    {
+      "name": "Iniciar sesión",
+      "request": {
+        "method": "POST",
+        "url": "{{pagosUrl}}/api/sesiones",
+        "auth": {
+          "type": "noauth"
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"usuario\": \"{{usuario}}\",\n  \"contrasena\": \"{{contrasena}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.response.code === 200) {",
+              "    pm.collectionVariables.set('token', pm.response.json().token);",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Consultar catálogo",
+      "request": {
+        "method": "GET",
+        "url": "{{pagosUrl}}/api/modelos"
+      }
+    },
+    {
+      "name": "Consultar mis reservas",
+      "request": {
+        "method": "GET",
+        "url": "{{pagosUrl}}/api/reservas"
+      }
+    },
+    {
+      "name": "Registrar pago",
+      "request": {
+        "method": "POST",
+        "url": "{{pagosUrl}}/api/pagos",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"idReserva\": {{idReserva}}\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.response.code === 201) {",
+              "    const pago = pm.response.json();",
+              "    pm.collectionVariables.set('idPago', pago.id);",
+              "    pm.collectionVariables.set('importe', pago.importe);",
+              "    pm.collectionVariables.unset('fechaPago');",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Procesar pago",
+      "request": {
+        "method": "POST",
+        "url": "{{pagosUrl}}/api/pagos/{{idPago}}/procesamientos",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"resultado\": \"{{resultadoPago}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.response.code === 200 && pm.response.json().estado === 'Acreditado') {",
+              "    pm.collectionVariables.set('fechaPago', pm.response.json().fechaProcesamientoUtc);",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Consultar pago",
+      "request": {
+        "method": "GET",
+        "url": "{{pagosUrl}}/api/pagos/{{idPago}}"
+      }
+    },
+    {
+      "name": "Consultar mis pagos",
+      "request": {
+        "method": "GET",
+        "url": "{{pagosUrl}}/api/pagos"
+      }
+    },
+    {
+      "name": "Consultar pagos de la reserva",
+      "request": {
+        "method": "GET",
+        "url": "{{pagosUrl}}/api/reservas/{{idReserva}}/pagos"
+      }
+    },
+    {
+      "name": "Reenviar notificación de un pago acreditado",
+      "request": {
+        "method": "POST",
+        "url": "{{servidorUrl}}/webhooks/pagos",
+        "auth": {
+          "type": "noauth"
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-Webhook-Token",
+            "value": "{{webhookToken}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"idPago\": {{idPago}},\n  \"idReserva\": {{idReserva}},\n  \"importe\": {{importe}},\n  \"fecha\": \"{{fechaPago}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "Ejecutar después de un pago acreditado y notificado. Debe devolver la misma venta con yaRegistrada en true."
+      }
+    },
+    {
+      "name": "Cerrar sesión",
+      "request": {
+        "method": "DELETE",
+        "url": "{{pagosUrl}}/api/sesiones"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.response.code === 204) {",
+              "    pm.collectionVariables.unset('token');",
+              "}"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -256,6 +256,8 @@ El login entrega el JWT para REST y una cookie `HttpOnly` limitada a `/ws/catalo
 
 Cuando un pago queda acreditado, el servidor de pagos llama al webhook del servidor principal (`POST /webhooks/pagos` en el puerto `HttpPort`), que registra la venta y pasa la reserva a `Vendida`.
 
+Después de guardar una venta nueva, el servidor publica `venta.confirmada` en RabbitMQ. Comprobantes escribe el archivo en `data/comprobantes-venta` y Estadísticas avisa al cliente administrativo si está siguiendo el modelo.
+
 | Variable | Programa | Valor de Compose | Uso |
 | --- | --- | --- | --- |
 | `WebhookPagosToken` | servidor y pagos | `WEBHOOK_TOKEN` de `.env` | Token compartido. Pagos lo envía en el encabezado `X-Webhook-Token` y el servidor principal rechaza con 401 cualquier llamada que no lo traiga |
@@ -266,4 +268,17 @@ Cuando un pago queda acreditado, el servidor de pagos llama al webhook del servi
 
 Para desactivar las notificaciones, poner `NOTIFICACIONES_PAGO=false` en `.env` y ejecutar `docker compose up -d pagos`. Los pagos que se acrediten mientras tanto quedan con `notificado: false` y la reserva sigue `Confirmada`, sin poder cancelarse. Al volver a `true`, el servidor de pagos envía solo las notificaciones pendientes.
 
-La misma notificación se puede mandar varias veces sin generar más de una venta: la primera responde `201` y las siguientes `200` con la misma venta y `"yaRegistrada": true`.
+La misma notificación se puede mandar varias veces. La primera responde `201` y publica el evento de venta. Las siguientes responden `200` con la misma venta y `"yaRegistrada": true`.
+
+### Probar el flujo con Postman
+
+```powershell
+docker compose up -d --build pagos comprobantes estadisticas
+docker compose --profile cliente run --build --rm cliente
+```
+
+1. Desde el cliente TCP, registrar un usuario y un modelo, solicitar una reserva y esperar a que se confirme.
+2. Importar `Documentacion/Postman/EDISON-Pagos.postman_collection.json` y completar las variables `usuario`, `contrasena` e `idReserva` en Postman. Usar solo valores locales de prueba.
+3. Ejecutar **Iniciar sesión**, **Registrar pago** y **Procesar pago**. La colección usa `Acreditado` como resultado de prueba y toma el token y el ID de pago de las respuestas anteriores.
+4. Verificar el archivo en `data/comprobantes-venta`. Consultar las cifras desde la colección de Estadísticas o el cliente administrativo.
+5. Para comprobar la idempotencia, completar `webhookToken` en Postman con el valor de `WEBHOOK_TOKEN` y ejecutar **Reenviar notificación de un pago acreditado**. Debe responder la misma venta con `yaRegistrada: true`.
