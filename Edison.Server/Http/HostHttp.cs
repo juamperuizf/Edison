@@ -8,7 +8,7 @@ namespace Edison.Server.Http;
 // principal queda escuchando en tres puertos:
 //   - ServerPort: protocolo TCP propio, para el cliente de consola (igual que antes).
 //   - GrpcPort:   gRPC, para los otros servicios de EDISON.
-//   - HttpPort:   HTTP/1.1 común, para endpoints HTTP (por ahora solo /salud).
+//   - HttpPort:   HTTP/1.1 común, para el webhook de pagos y /salud.
 //
 // gRPC necesita HTTP/2. Sin TLS, Kestrel no puede negociar HTTP/1.1 y HTTP/2 en un mismo puerto
 // (esa negociación, ALPN, es parte de TLS), por eso cada protocolo tiene su puerto. Se usa HTTP
@@ -17,7 +17,8 @@ internal static class HostHttp
 {
     public const string RUTA_SALUD = "/salud";
 
-    public static WebApplication Construir(IPAddress ip, int puertoGrpc, int puertoHttp)
+    public static WebApplication Construir(
+        IPAddress ip, int puertoGrpc, int puertoHttp, string tokenWebhookPagos)
     {
         WebApplicationBuilder builder = WebApplication.CreateBuilder();
 
@@ -37,6 +38,7 @@ internal static class HostHttp
 
         app.MapGrpcService<ServicioEdisonGrpc>();
         app.MapGet(RUTA_SALUD, () => Results.Ok(new { estado = "ok" }));
+        WebhookPagos.Mapear(app, tokenWebhookPagos);
 
         return app;
     }

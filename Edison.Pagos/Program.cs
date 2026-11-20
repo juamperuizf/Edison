@@ -51,6 +51,7 @@ ServicioTokens tokens = new ServicioTokens(configuracion);
 builder.Services.AddSingleton(configuracion);
 builder.Services.AddSingleton(repositorio);
 builder.Services.AddSingleton(tokens);
+builder.Services.AddSingleton<NotificadorPagos>();
 builder.Services.AddScoped<ClienteEdison>();
 builder.Services.AddScoped<ServicioPagos>();
 builder.Services.AddSingleton(rabbitMq);
@@ -63,6 +64,15 @@ builder.Services.AddGrpcClient<ServicioEdison.ServicioEdisonClient>(opciones =>
 {
     opciones.Address = configuracion.UrlGrpcServidorPrincipal;
 });
+
+// HttpClient para llamar al webhook del servidor principal. La fábrica administra las conexiones.
+builder.Services.AddHttpClient(NotificadorPagos.NOMBRE_CLIENTE_HTTP, cliente =>
+{
+    cliente.Timeout = TimeSpan.FromSeconds(5);
+});
+
+// Tarea en segundo plano que reintenta las notificaciones que no salieron (SGP4).
+builder.Services.AddHostedService<ReintentoNotificaciones>();
 
 builder.Services
     .AddControllers()
@@ -156,5 +166,8 @@ app.MapGet(WebSocketCatalogo.Ruta, WebSocketCatalogo.AtenderAsync).RequireAuthor
 app.MapGet("/salud", () => Results.Ok(new { estado = "ok" }));
 
 Console.WriteLine($"Servidor de pagos escuchando en puerto: {configuracion.Puerto}");
+Console.WriteLine(configuracion.NotificacionesActivas
+    ? $"Notificaciones de pago activas hacia {configuracion.UrlWebhook}"
+    : "Notificaciones de pago DESACTIVADAS: los pagos acreditados quedan sin notificar.");
 
 await app.RunAsync();

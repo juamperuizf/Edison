@@ -13,6 +13,10 @@ public sealed record SesionDto(string Token, string Usuario, DateTime ExpiraUtc)
 // POST /api/pagos
 public sealed record SolicitudPagoDto(int IdReserva);
 
+// POST /api/pagos/{id}/procesamientos. El cuerpo es opcional: sin él, el resultado se sortea.
+// Resultado permite elegirlo ("Acreditado" o "Rechazado") para poder demostrar los dos caminos.
+public sealed record ProcesamientoDto(EstadoPago? Resultado);
+
 // Cuerpo de toda respuesta de error: { "error": "..." }
 public sealed record ErrorDto(string Error);
 
