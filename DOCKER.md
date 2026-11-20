@@ -283,6 +283,14 @@ docker compose --profile cliente run --build --rm cliente
 4. Verificar el archivo en `data/comprobantes-venta`. Consultar las cifras desde la colección de Estadísticas o el cliente administrativo.
 5. Para comprobar la idempotencia, completar `webhookToken` en Postman con el valor de `WEBHOOK_TOKEN` y ejecutar **Reenviar notificación de un pago acreditado**. Debe responder la misma venta con `yaRegistrada: true`.
 
+### Pagos desde la página web
+
+En la misma página, debajo del catálogo, aparecen **Mis reservas** y **Mis pagos** del usuario que inició sesión. Las reservas se hacen desde el cliente de consola.
+
+1. En una reserva `Confirmada`, tocar **Pagar**. Se registra un pago `Pendiente` y la reserva queda con pago en curso: ya no se puede cancelar.
+2. En el pago, tocar **Acreditar** (o **Rechazar**, o **Procesar** para que el resultado sea al azar).
+3. Si se acreditó, el servidor de pagos avisa al servidor principal por el webhook y la reserva pasa a `Vendida`. Si se rechazó, la reserva vuelve a admitir un pago.
+
 ## Multi-stage build del servidor principal
 
 `Edison.Server/Dockerfile` construye la imagen en dos etapas: la primera compila con la imagen SDK y la segunda copia solo los archivos publicados sobre la imagen de runtime de ASP.NET. `Edison.Server/Dockerfile.single` conserva la versión anterior, de una sola etapa, para poder comparar.

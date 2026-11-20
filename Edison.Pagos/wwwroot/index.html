@@ -53,6 +53,47 @@
                 <p id="mensaje-catalogo" class="mensaje" role="status"></p>
             </div>
         </section>
+
+        <section id="mis-pagos" hidden>
+            <div class="encabezado-catalogo">
+                <h2>Mis reservas</h2>
+                <button id="actualizar-pagos" type="button" class="secundario">Actualizar</button>
+            </div>
+            <p id="aviso-pagos" class="aviso" role="status" hidden></p>
+            <div class="tarjeta contenedor-tabla">
+                <table aria-label="Mis reservas">
+                    <thead>
+                        <tr>
+                            <th scope="col">Reserva</th>
+                            <th scope="col">Modelo</th>
+                            <th scope="col" class="numero">Precio</th>
+                            <th scope="col">Estado</th>
+                            <th scope="col"><span class="oculto">Acciones</span></th>
+                        </tr>
+                    </thead>
+                    <tbody id="reservas"></tbody>
+                </table>
+                <p id="mensaje-reservas" class="mensaje" role="status"></p>
+            </div>
+
+            <h2>Mis pagos</h2>
+            <div class="tarjeta contenedor-tabla">
+                <table aria-label="Mis pagos">
+                    <thead>
+                        <tr>
+                            <th scope="col">Pago</th>
+                            <th scope="col">Reserva</th>
+                            <th scope="col">Modelo</th>
+                            <th scope="col" class="numero">Importe</th>
+                            <th scope="col">Estado</th>
+                            <th scope="col"><span class="oculto">Acciones</span></th>
+                        </tr>
+                    </thead>
+                    <tbody id="pagos"></tbody>
+                </table>
+                <p id="mensaje-pagos" class="mensaje" role="status"></p>
+            </div>
+        </section>
     </main>
 </body>
 </html>

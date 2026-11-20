@@ -1,4 +1,5 @@
 import { ErrorApi, pedirApi } from "./api.js";
+import { actualizarPagos, detenerPagos, iniciarPagos } from "./pagos.js";
 
 const formulario = document.querySelector("#formulario");
 const entrar = document.querySelector("#entrar");
@@ -45,6 +46,7 @@ formulario.addEventListener("submit", async evento => {
         mensajeCatalogo.textContent = "Cargando modelos…";
         actualizarCatalogo(sesion);
         conectarWebSocket(sesion);
+        iniciarPagos(sesion, cerrarEnPantalla);
     } catch (error) {
         mostrarError(errorIngreso, mensajeError(error));
     } finally {
@@ -74,6 +76,7 @@ function cerrarEnPantalla(mensaje) {
     anterior?.cancelacion.abort();
     clearTimeout(anterior?.reconexion);
     anterior?.socket?.close();
+    detenerPagos();
     modelos.replaceChildren();
     usuarioActivo.textContent = "";
     mensajeCatalogo.textContent = "";
@@ -98,7 +101,10 @@ function conectarWebSocket(actual) {
         actualizarCatalogo(actual);
     });
     socket.addEventListener("message", () => {
-        if (sesion === actual) actualizarCatalogo(actual);
+        if (sesion !== actual) return;
+        actualizarCatalogo(actual);
+        // Una venta confirmada también cambia el estado de la reserva y del pago.
+        actualizarPagos();
     });
     socket.addEventListener("close", () => {
         if (sesion !== actual) return;
