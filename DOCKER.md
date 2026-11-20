@@ -251,3 +251,19 @@ La respuesta trae un `token`. Las rutas REST protegidas lo esperan en el encabez
 La página consulta `GET /api/modelos` en Pagos, que obtiene los datos del servidor principal por gRPC. Pagos consume la cola `catalogo` y envía un aviso por `/ws/catalogo` cada vez que hay cambios. Al recibir un aviso o reconectarse, la página consulta el catálogo de nuevo.
 
 El login entrega el JWT para REST y una cookie `HttpOnly` limitada a `/ws/catalogo` para el navegador. Cerrar sesión elimina la cookie y cierra la conexión de la página.
+
+## Pagos, webhook y ventas
+
+Cuando un pago queda acreditado, el servidor de pagos llama al webhook del servidor principal (`POST /webhooks/pagos` en el puerto `HttpPort`), que registra la venta y pasa la reserva a `Vendida`.
+
+| Variable | Programa | Valor de Compose | Uso |
+| --- | --- | --- | --- |
+| `WebhookPagosToken` | servidor y pagos | `WEBHOOK_TOKEN` de `.env` | Token compartido. Pagos lo envía en el encabezado `X-Webhook-Token` y el servidor principal rechaza con 401 cualquier llamada que no lo traiga |
+| `WebhookPagosUrl` | pagos | `http://servidor:8002/webhooks/pagos` | Dirección del webhook, por la red interna de Compose |
+| `NotificacionesPagoActivas` | pagos | `NOTIFICACIONES_PAGO` de `.env` (`true`) | Con `false` los pagos se acreditan pero no se notifican |
+| `ReintentoNotificacionSegundos` | pagos | sin definir (`15`) | Cada cuánto se reintentan las notificaciones que no salieron |
+| `PorcentajeAcreditacion` | pagos | `PORCENTAJE_ACREDITACION` de `.env` (`80`) | De cada 100 pagos simulados, cuántos salen acreditados |
+
+Para desactivar las notificaciones, poner `NOTIFICACIONES_PAGO=false` en `.env` y ejecutar `docker compose up -d pagos`. Los pagos que se acrediten mientras tanto quedan con `notificado: false` y la reserva sigue `Confirmada`, sin poder cancelarse. Al volver a `true`, el servidor de pagos envía solo las notificaciones pendientes.
+
+La misma notificación se puede mandar varias veces sin generar más de una venta: la primera responde `201` y las siguientes `200` con la misma venta y `"yaRegistrada": true`.
