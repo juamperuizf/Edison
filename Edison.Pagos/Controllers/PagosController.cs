@@ -3,6 +3,7 @@ using Edison.Pagos.Dtos;
 using Edison.Pagos.Servicios;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 
 namespace Edison.Pagos.Controllers;
 
@@ -31,6 +32,21 @@ public sealed class PagosController : ControladorBase
 
         PagoDto pago = PagoDto.Desde(respuesta.Valor!);
         return CreatedAtAction(nameof(Obtener), new { id = pago.Id }, pago);
+    }
+
+    // SGP2: simular el procesamiento de un pago Pendiente propio. Cada procesamiento es un recurso
+    // nuevo que se crea sobre el pago, por eso es un POST a /procesamientos. El cuerpo es opcional.
+    [HttpPost("{id:int}/procesamientos")]
+    public async Task<IActionResult> Procesar(
+        int id,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] ProcesamientoDto? procesamiento)
+    {
+        Respuesta<Pago> respuesta = await _pagos.ProcesarAsync(
+            NombreUsuario, id, procesamiento?.Resultado);
+
+        return respuesta.Ok
+            ? Ok(PagoDto.Desde(respuesta.Valor!))
+            : Error(respuesta);
     }
 
     // CWP4: pagos realizados por el usuario autenticado, del más nuevo al más viejo.

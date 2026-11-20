@@ -603,6 +603,138 @@ public sealed class DbContext
         }
     }
 
+    // SP3: registra la venta de una reserva a partir de la notificación de un pago acreditado.
+    //
+    // Es idempotente: si la notificación de ese pago ya se había procesado, devuelve la venta que
+    // se creó la primera vez y no toca nada. Eso se controla en tres niveles:
+    //   1) se busca primero una venta con ese id de pago;
+    //   2) todo corre en una transacción con la reserva bloqueada (FOR UPDATE), así dos
+    //      notificaciones simultáneas no pueden pasar las dos la validación;
+    //   3) la tabla ventas tiene claves únicas por pago y por reserva.
+    public async Task<ResultadoVenta> RegistrarVentaAsync(
+        int idPago, int idReserva, decimal importe, DateTime fechaPagoUtc)
+    {
+        await _semaforo.WaitAsync();
+        try
+        {
+            await using MySqlConnection conexion = await AbrirConexionAsync();
+            await using MySqlTransaction transaccion = await conexion.BeginTransactionAsync();
+
+            // Primero la reserva, para bloquear su fila antes de mirar si ya hay una venta.
+            Reserva? reserva = await ObtenerReservaAsync(conexion, transaccion, idReserva);
+
+            Venta? existente = await ObtenerVentaPorPagoAsync(conexion, transaccion, idPago);
+            if (existente != null)
+            {
+                return existente.IdReserva == idReserva
+                    ? ResultadoVenta.YaRegistrada(existente)
+                    : ResultadoVenta.Rechazada("Ese pago ya está registrado para otra reserva.");
+            }
+
+            if (reserva == null)
+            {
+                return ResultadoVenta.ReservaInexistente();
+            }
+
+            if (reserva.Estado == EstadoReserva.Vendida)
+            {
+                return ResultadoVenta.Rechazada("La reserva ya fue vendida con otro pago.");
+            }
+
+            if (reserva.Estado != EstadoReserva.Confirmada)
+            {
+                return ResultadoVenta.Rechazada(
+                    $"Solo se puede vender una reserva confirmada (estado actual: {reserva.Estado}).");
+            }
+
+            // No hay pagos parciales: el importe tiene que ser el precio congelado en la reserva.
+            if (importe != reserva.Precio)
+            {
+                return ResultadoVenta.Rechazada(
+                    "El importe del pago no coincide con el precio de la reserva.");
+            }
+
+            DateTime ahoraUtc = DateTime.UtcNow;
+            using MySqlCommand insertar = new MySqlCommand(
+                """
+                INSERT INTO ventas
+                    (id_reserva, id_pago, nombre_usuario, id_modelo_vehiculo, nombre_modelo,
+                     importe, fecha_pago_utc, fecha_registro_utc)
+                VALUES
+                    (@reserva, @pago, @usuario, @modelo, @nombre, @importe, @fechaPago, @fechaRegistro)
+                """, conexion, transaccion);
+            insertar.Parameters.AddWithValue("@reserva", reserva.Id);
+            insertar.Parameters.AddWithValue("@pago", idPago);
+            insertar.Parameters.AddWithValue("@usuario", reserva.NombreUsuario);
+            insertar.Parameters.AddWithValue("@modelo", reserva.IdModeloVehiculo);
+            insertar.Parameters.AddWithValue("@nombre", reserva.NombreModelo);
+            insertar.Parameters.AddWithValue("@importe", importe);
+            insertar.Parameters.AddWithValue("@fechaPago", fechaPagoUtc);
+            insertar.Parameters.AddWithValue("@fechaRegistro", ahoraUtc);
+            await insertar.ExecuteNonQueryAsync();
+            int idVenta = checked((int)insertar.LastInsertedId);
+
+            // La reserva pasa a Vendida y deja de tener un pago "en curso": ya está acreditado.
+            await ActualizarReservaAsync(
+                conexion, transaccion, reserva.Id, EstadoReserva.Vendida, ahoraUtc);
+            await MarcarPagoEnCursoAsync(conexion, transaccion, reserva.Id, false);
+
+            await RegistrarActividadAsync(
+                conexion, transaccion, reserva.NombreUsuario, TipoActividad.CompraRealizada,
+                $"Compra del modelo {reserva.NombreModelo} (reserva #{reserva.Id})");
+            await transaccion.CommitAsync();
+
+            return ResultadoVenta.Creada(new Venta
+            {
+                Id = idVenta,
+                IdReserva = reserva.Id,
+                IdPago = idPago,
+                NombreUsuario = reserva.NombreUsuario,
+                IdModeloVehiculo = reserva.IdModeloVehiculo,
+                NombreModelo = reserva.NombreModelo,
+                Importe = importe,
+                FechaPagoUtc = fechaPagoUtc,
+                FechaRegistroUtc = ahoraUtc
+            });
+        }
+        finally
+        {
+            _semaforo.Release();
+        }
+    }
+
+    private static async Task<Venta?> ObtenerVentaPorPagoAsync(
+        MySqlConnection conexion, MySqlTransaction transaccion, int idPago)
+    {
+        using MySqlCommand comando = new MySqlCommand(
+            """
+            SELECT id, id_reserva, id_pago, nombre_usuario, id_modelo_vehiculo, nombre_modelo,
+                   importe, fecha_pago_utc, fecha_registro_utc
+            FROM ventas
+            WHERE id_pago = @pago
+            """, conexion, transaccion);
+        comando.Parameters.AddWithValue("@pago", idPago);
+        await using MySqlDataReader lector = await comando.ExecuteReaderAsync();
+
+        if (!await lector.ReadAsync())
+        {
+            return null;
+        }
+
+        return new Venta
+        {
+            Id = lector.GetInt32(0),
+            IdReserva = lector.GetInt32(1),
+            IdPago = lector.GetInt32(2),
+            NombreUsuario = lector.GetString(3),
+            IdModeloVehiculo = lector.GetInt32(4),
+            NombreModelo = lector.GetString(5),
+            Importe = LeerPrecio(lector, 6),
+            FechaPagoUtc = DateTime.SpecifyKind(lector.GetDateTime(7), DateTimeKind.Utc),
+            FechaRegistroUtc = DateTime.SpecifyKind(lector.GetDateTime(8), DateTimeKind.Utc)
+        };
+    }
+
     public async Task<bool> TieneReservasActivasAsync(int idModeloVehiculo)
     {
         await _semaforo.WaitAsync();

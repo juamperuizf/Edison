@@ -70,6 +70,41 @@ public sealed class RepositorioPagos
         return ListarAsync("WHERE id_reserva = @valor ORDER BY id", idReserva);
     }
 
+    // SGP4: pagos acreditados que el servidor principal todavía no confirmó haber recibido.
+    public Task<List<Pago>> ListarAcreditadosSinNotificarAsync()
+    {
+        return ListarAsync(
+            "WHERE estado = @valor AND notificado = FALSE ORDER BY id",
+            EstadoPago.Acreditado.ToString());
+    }
+
+    // SGP2: pasa el pago de Pendiente a su estado final. El "AND estado = 'Pendiente'" hace que
+    // la base decida: si dos pedidos procesan el mismo pago a la vez, solo uno modifica la fila.
+    // Devuelve false si el pago ya no estaba Pendiente.
+    public async Task<bool> MarcarProcesadoAsync(int id, EstadoPago resultado, DateTime fechaUtc)
+    {
+        await using MySqlConnection conexion = await AbrirAsync();
+        using MySqlCommand comando = new MySqlCommand(
+            """
+            UPDATE pagos
+            SET estado = @estado, fecha_procesamiento_utc = @fecha
+            WHERE id = @id AND estado = 'Pendiente'
+            """, conexion);
+        comando.Parameters.AddWithValue("@estado", resultado.ToString());
+        comando.Parameters.AddWithValue("@fecha", fechaUtc);
+        comando.Parameters.AddWithValue("@id", id);
+        return await comando.ExecuteNonQueryAsync() == 1;
+    }
+
+    public async Task MarcarNotificadoAsync(int id)
+    {
+        await using MySqlConnection conexion = await AbrirAsync();
+        using MySqlCommand comando = new MySqlCommand(
+            "UPDATE pagos SET notificado = TRUE WHERE id = @id", conexion);
+        comando.Parameters.AddWithValue("@id", id);
+        await comando.ExecuteNonQueryAsync();
+    }
+
     // Todas las consultas filtran por un único valor: el filtro es texto fijo de esta clase y el
     // valor siempre viaja como parámetro, nunca concatenado.
     private async Task<List<Pago>> ListarAsync(string filtro, object valor)

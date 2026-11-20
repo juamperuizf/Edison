@@ -32,6 +32,7 @@ class Server
         int puertoGrpc;
         int puertoHttp;
         int puertoRabbitMq;
+        string tokenWebhookPagos;
         string carpetaComprobantes;
 
         // Configuración con SettingsManager (S14), sin valores por defecto silenciosos: si falta una
@@ -46,6 +47,7 @@ class Server
             carpetaComprobantes = LeerRutaConfig(ConfigKeys.ComprobantesPath);
             puertoGrpc = LeerEnteroConfig(ConfigKeys.GrpcPort, PUERTO_MINIMO, IPEndPoint.MaxPort);
             puertoHttp = LeerEnteroConfig(ConfigKeys.HttpPort, PUERTO_MINIMO, IPEndPoint.MaxPort);
+            tokenWebhookPagos = SettingsManager.Read(ConfigKeys.WebhookPagosToken);
 
             if (puerto == puertoGrpc || puerto == puertoHttp || puertoGrpc == puertoHttp)
             {
@@ -123,7 +125,8 @@ class Server
 
         // Host web para gRPC y HTTP. Corre en el mismo proceso que el TcpListener: StartAsync deja
         // a Kestrel escuchando en sus puertos y vuelve enseguida, sin bloquear el bucle de abajo.
-        WebApplication hostHttp = HostHttp.Construir(localEndPoint.Address, puertoGrpc, puertoHttp);
+        WebApplication hostHttp = HostHttp.Construir(
+            localEndPoint.Address, puertoGrpc, puertoHttp, tokenWebhookPagos);
 
         try
         {

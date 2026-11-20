@@ -46,6 +46,7 @@ services:
       ServerPort: 8000
       GrpcPort: 8001
       HttpPort: 8002
+      WebhookPagosToken: ${WEBHOOK_TOKEN:?Defini WEBHOOK_TOKEN en .env}
       TiempoReservaSegundos: ${RESERVA_SEGUNDOS:-10}
       ImagesPath: /data/imagenes
       ComprobantesPath: /data/comprobantes
@@ -128,6 +129,11 @@ services:
       RabbitMqPort: 5672
       RabbitMqUser: edison
       RabbitMqPassword: ${RABBITMQ_PASSWORD:?Defini RABBITMQ_PASSWORD en .env}
+      # SGP4: poner NOTIFICACIONES_PAGO=false en .env desactiva el aviso al servidor principal.
+      NotificacionesPagoActivas: ${NOTIFICACIONES_PAGO:-true}
+      WebhookPagosUrl: http://servidor:8002/webhooks/pagos
+      WebhookPagosToken: ${WEBHOOK_TOKEN:?Defini WEBHOOK_TOKEN en .env}
+      PorcentajeAcreditacion: ${PORCENTAJE_ACREDITACION:-80}
       DbConnectionString: "Server=db;Port=3306;Database=edison_pagos;User ID=edison;Password=${DB_PASSWORD:?Defini DB_PASSWORD en .env}"
       TZ: America/Montevideo
     depends_on:

@@ -13,11 +13,17 @@ public sealed class ServicioPagos
 
     private readonly RepositorioPagos _repositorio;
     private readonly ClienteEdison _edison;
+    private readonly NotificadorPagos _notificador;
+    private readonly Configuracion _configuracion;
 
-    public ServicioPagos(RepositorioPagos repositorio, ClienteEdison edison)
+    public ServicioPagos(
+        RepositorioPagos repositorio, ClienteEdison edison,
+        NotificadorPagos notificador, Configuracion configuracion)
     {
         _repositorio = repositorio;
         _edison = edison;
+        _notificador = notificador;
+        _configuracion = configuracion;
     }
 
     // SGP1: registra una solicitud de pago para una reserva confirmada del usuario.
@@ -61,6 +67,71 @@ public sealed class ServicioPagos
             await _edison.LiberarPagoAsync(idReserva);
             throw;
         }
+    }
+
+    // SGP2: simula el procesamiento de un pago Pendiente. No hay medio de pago real: el resultado
+    // se sortea según PorcentajeAcreditacion, salvo que el pedido lo elija (resultadoPedido).
+    public async Task<Respuesta<Pago>> ProcesarAsync(
+        string nombreUsuario, int idPago, EstadoPago? resultadoPedido)
+    {
+        Respuesta<Pago> busqueda = await ObtenerAsync(nombreUsuario, idPago);
+        if (!busqueda.Ok)
+        {
+            return busqueda;
+        }
+
+        Pago pago = busqueda.Valor!;
+        if (pago.Estado != EstadoPago.Pendiente)
+        {
+            return Respuesta<Pago>.Fallo(
+                TipoError.Conflicto, $"El pago ya fue procesado (estado: {pago.Estado}).");
+        }
+
+        if (resultadoPedido == EstadoPago.Pendiente)
+        {
+            return Respuesta<Pago>.Fallo(
+                TipoError.Conflicto, "El resultado debe ser Acreditado o Rechazado.");
+        }
+
+        EstadoPago resultado = resultadoPedido ?? Sortear();
+
+        // Rechazado: primero se libera la reserva en el servidor principal y recién después se
+        // cierra el pago. Si el servidor principal está caído, la llamada falla acá, el pago sigue
+        // Pendiente y se puede reintentar. Al revés, el pago quedaría Rechazado con la reserva
+        // bloqueada por un pago que ya no existe.
+        if (resultado == EstadoPago.Rechazado)
+        {
+            await _edison.LiberarPagoAsync(pago.IdReserva);
+        }
+
+        DateTime ahoraUtc = DateTime.UtcNow;
+        if (!await _repositorio.MarcarProcesadoAsync(pago.Id, resultado, ahoraUtc))
+        {
+            // Otro pedido lo procesó entre la lectura de arriba y este UPDATE.
+            return Respuesta<Pago>.Fallo(TipoError.Conflicto, "El pago ya fue procesado.");
+        }
+
+        pago.Estado = resultado;
+        pago.FechaProcesamientoUtc = ahoraUtc;
+
+        // SGP4: un pago acreditado se notifica automáticamente al servidor principal. Si la
+        // notificación no sale (o están apagadas), el pago queda Acreditado y sin notificar: lo
+        // toma después el reintento en segundo plano.
+        if (resultado == EstadoPago.Acreditado)
+        {
+            pago.Notificado =
+                await _notificador.NotificarAsync(pago) == ResultadoNotificacion.Entregada;
+        }
+
+        return Respuesta<Pago>.Exito(pago);
+    }
+
+    private EstadoPago Sortear()
+    {
+        // Random.Shared se puede usar desde varios requests a la vez.
+        return Random.Shared.Next(100) < _configuracion.PorcentajeAcreditacion
+            ? EstadoPago.Acreditado
+            : EstadoPago.Rechazado;
     }
 
     // SGP3: estado de un pago. Solo se pueden ver los pagos propios.
