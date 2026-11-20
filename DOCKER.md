@@ -1,6 +1,6 @@
 # Ejecutar EDISON con Docker
 
-Los Dockerfiles construyen servidor y cliente para Linux con .NET 10. Se usa una sola etapa por imagen, según el material del curso. No se reutilizan los ejecutables Windows del obligatorio 1.
+Los Dockerfiles construyen las aplicaciones para Linux con .NET 10. El servidor principal y el servidor de pagos usan multi-stage build; el cliente de consola sigue con una sola etapa. No se reutilizan los ejecutables Windows.
 
 ## Antes de empezar
 
@@ -282,3 +282,33 @@ docker compose --profile cliente run --build --rm cliente
 3. Ejecutar **Iniciar sesión**, **Registrar pago** y **Procesar pago**. La colección usa `Acreditado` como resultado de prueba y toma el token y el ID de pago de las respuestas anteriores.
 4. Verificar el archivo en `data/comprobantes-venta`. Consultar las cifras desde la colección de Estadísticas o el cliente administrativo.
 5. Para comprobar la idempotencia, completar `webhookToken` en Postman con el valor de `WEBHOOK_TOKEN` y ejecutar **Reenviar notificación de un pago acreditado**. Debe responder la misma venta con `yaRegistrada: true`.
+
+## Multi-stage build del servidor principal
+
+`Edison.Server/Dockerfile` construye la imagen en dos etapas: la primera compila con la imagen SDK y la segunda copia solo los archivos publicados sobre la imagen de runtime de ASP.NET. `Edison.Server/Dockerfile.single` conserva la versión anterior, de una sola etapa, para poder comparar.
+
+Para repetir la medición:
+
+```powershell
+docker build -f Edison.Server/Dockerfile.single -t edison-servidor-single .
+docker build -f Edison.Server/Dockerfile -t edison-servidor-multi .
+docker images edison-servidor-single
+docker images edison-servidor-multi
+```
+
+Medido el 20/11/2026 con Docker 28.0.1 y las imágenes `sdk:10.0` y `aspnet:10.0`:
+
+| | Single-stage | Multi-stage | Diferencia |
+| --- | --- | --- | --- |
+| Tamaño que muestra `docker images` | 1,62 GB | 369 MB | 4,4 veces menos |
+| Tamaño que informa `docker image inspect` | 474 314 716 bytes (452 MiB) | 105 350 179 bytes (100 MiB) | 4,5 veces menos |
+| Capas | 17 | 8 | 9 menos |
+
+Por qué conviene el multi-stage:
+
+- **Tamaño.** La imagen de una etapa arrastra el SDK completo (compilador, NuGet, herramientas de Protobuf), que solo hace falta para compilar. Menos tamaño es menos tiempo para descargarla y subirla y menos disco en cada máquina que la ejecuta.
+- **Contenido.** La imagen de una etapa incluye el código fuente y la caché de paquetes. La de dos etapas lleva solo los binarios publicados.
+- **Superficie de ataque.** La imagen final no tiene compilador ni herramientas de build que alguien pueda aprovechar si entra al contenedor.
+- **El build no cambia.** Se sigue compilando dentro de Docker, sin instalar .NET en la máquina; la diferencia es qué se guarda al final.
+
+Los números dependen de la versión de las imágenes base, así que conviene volver a medir antes de pasarlos a la documentación.
