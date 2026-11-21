@@ -215,6 +215,22 @@ Las reservas que ya existían toman el precio actual de su modelo. El script no 
 
 Para empezar de cero alcanza con borrar el volumen (`docker compose down -v`) y volver a levantar: `init.sql` ya crea el esquema nuevo.
 
+## Datos de prueba
+
+`db/datos_prueba.sql` carga usuarios, modelos, reservas en distintos estados y una venta ya hecha, en las bases `edison` y `edison_pagos`. Se ejecuta una sola vez sobre una base recién creada. `down -v` borra la base local:
+
+```powershell
+docker compose down -v
+docker compose up -d --wait db
+docker compose cp db/datos_prueba.sql db:/tmp/datos_prueba.sql
+docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root --default-character-set=utf8mb4 < /tmp/datos_prueba.sql'
+docker compose up -d pagos comprobantes estadisticas
+```
+
+El archivo se copia al contenedor en lugar de pasarlo con `Get-Content` para que PowerShell no cambie los acentos.
+
+Los usuarios son `ana`, `beto` y `carla`, todos con contraseña `1234`. `ana` tiene dos reservas confirmadas listas para pagar: la #2 conserva el precio que tenía el modelo al reservar (95000), aunque hoy vale 99990. `beto` tiene una reserva vendida y una rechazada. El encabezado del archivo detalla el resto.
+
 ## Servidor de pagos
 
 `docker compose up -d --build pagos` levanta MySQL, RabbitMQ, el servidor principal y Pagos. La página del catálogo y la API REST quedan en `http://127.0.0.1:8100` (o `HOST_PAGOS_PORT`). Antes hay que definir `JWT_CLAVE` en `.env`, con al menos 32 caracteres.
