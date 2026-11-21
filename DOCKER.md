@@ -293,11 +293,12 @@ docker compose up -d --build pagos comprobantes estadisticas
 docker compose --profile cliente run --build --rm cliente
 ```
 
-1. Desde el cliente TCP, registrar un usuario y un modelo, solicitar una reserva y esperar a que se confirme.
-2. Importar `Documentacion/Postman/EDISON-Pagos.postman_collection.json` y completar las variables `usuario`, `contrasena` e `idReserva` en Postman. Usar solo valores locales de prueba.
-3. Ejecutar **Iniciar sesión**, **Registrar pago** y **Procesar pago**. La colección usa `Acreditado` como resultado de prueba y toma el token y el ID de pago de las respuestas anteriores.
+1. Cargar los [datos de prueba](#datos-de-prueba). Sin ellos, desde el cliente TCP registrar un usuario y un modelo, solicitar una reserva, esperar a que se confirme y completar `usuario`, `contrasena` e `idReserva` en Postman.
+2. Importar `Documentacion/Postman/EDISON-Pagos.postman_collection.json`. Con los datos de prueba las variables ya apuntan a `ana` y a su reserva #1.
+3. Ejecutar **Iniciar sesión**, **Registrar pago** y **Procesar pago**. La colección usa `Acreditado` como resultado de prueba y toma el token y el ID de pago de las respuestas anteriores. **Procesar pago (sorteo)** reemplaza a **Procesar pago** cuando se quiere que el resultado sea al azar.
 4. Verificar el archivo en `data/comprobantes-venta`. Consultar las cifras desde la colección de Estadísticas o el cliente administrativo.
 5. Para comprobar la idempotencia, completar `webhookToken` en Postman con el valor de `WEBHOOK_TOKEN` y ejecutar **Reenviar notificación de un pago acreditado**. Debe responder la misma venta con `yaRegistrada: true`.
+6. Los pedidos de error esperan estas respuestas: contraseña incorrecta y pedido sin token, 401; notificación sin token, 401; otro pago para una reserva ya vendida, 409; importe distinto del precio de la reserva, 409 (con `idReserva` en una reserva confirmada que no esté vendida, por ejemplo la #2).
 
 ### Pagos desde la página web
 
