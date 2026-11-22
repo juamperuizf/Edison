@@ -215,6 +215,22 @@ Las reservas que ya existían toman el precio actual de su modelo. El script no 
 
 Para empezar de cero alcanza con borrar el volumen (`docker compose down -v`) y volver a levantar: `init.sql` ya crea el esquema nuevo.
 
+## Datos de prueba
+
+`db/datos_prueba.sql` carga usuarios, modelos, reservas en distintos estados y una venta ya hecha, en las bases `edison` y `edison_pagos`. Se ejecuta una sola vez sobre una base recién creada. `down -v` borra la base local:
+
+```powershell
+docker compose down -v
+docker compose up -d --wait db
+docker compose cp db/datos_prueba.sql db:/tmp/datos_prueba.sql
+docker compose exec -T db sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root --default-character-set=utf8mb4 < /tmp/datos_prueba.sql'
+docker compose up -d pagos comprobantes estadisticas
+```
+
+El archivo se copia al contenedor en lugar de pasarlo con `Get-Content` para que PowerShell no cambie los acentos.
+
+Los usuarios son `ana`, `beto` y `carla`, todos con contraseña `1234`. `ana` tiene dos reservas confirmadas listas para pagar: la #2 conserva el precio que tenía el modelo al reservar (95000), aunque hoy vale 99990. `beto` tiene una reserva vendida y una rechazada. El encabezado del archivo detalla el resto.
+
 ## Servidor de pagos
 
 `docker compose up -d --build pagos` levanta MySQL, RabbitMQ, el servidor principal y Pagos. La página del catálogo y la API REST quedan en `http://127.0.0.1:8100` (o `HOST_PAGOS_PORT`). Antes hay que definir `JWT_CLAVE` en `.env`, con al menos 32 caracteres.
@@ -277,11 +293,12 @@ docker compose up -d --build pagos comprobantes estadisticas
 docker compose --profile cliente run --build --rm cliente
 ```
 
-1. Desde el cliente TCP, registrar un usuario y un modelo, solicitar una reserva y esperar a que se confirme.
-2. Importar `Documentacion/Postman/EDISON-Pagos.postman_collection.json` y completar las variables `usuario`, `contrasena` e `idReserva` en Postman. Usar solo valores locales de prueba.
-3. Ejecutar **Iniciar sesión**, **Registrar pago** y **Procesar pago**. La colección usa `Acreditado` como resultado de prueba y toma el token y el ID de pago de las respuestas anteriores.
+1. Cargar los [datos de prueba](#datos-de-prueba). Sin ellos, desde el cliente TCP registrar un usuario y un modelo, solicitar una reserva, esperar a que se confirme y completar `usuario`, `contrasena` e `idReserva` en Postman.
+2. Importar `Documentacion/Postman/EDISON-Pagos.postman_collection.json`. Con los datos de prueba las variables ya apuntan a `ana` y a su reserva #1.
+3. Ejecutar **Iniciar sesión**, **Registrar pago** y **Procesar pago**. La colección usa `Acreditado` como resultado de prueba y toma el token y el ID de pago de las respuestas anteriores. **Procesar pago (sorteo)** reemplaza a **Procesar pago** cuando se quiere que el resultado sea al azar.
 4. Verificar el archivo en `data/comprobantes-venta`. Consultar las cifras desde la colección de Estadísticas o el cliente administrativo.
 5. Para comprobar la idempotencia, completar `webhookToken` en Postman con el valor de `WEBHOOK_TOKEN` y ejecutar **Reenviar notificación de un pago acreditado**. Debe responder la misma venta con `yaRegistrada: true`.
+6. Los pedidos de error esperan estas respuestas: contraseña incorrecta y pedido sin token, 401; notificación sin token, 401; otro pago para una reserva ya vendida, 409; importe distinto del precio de la reserva, 409 (con `idReserva` en una reserva confirmada que no esté vendida, por ejemplo la #2).
 
 ### Pagos desde la página web
 
