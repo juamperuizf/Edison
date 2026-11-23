@@ -1,4 +1,6 @@
 using Edison.Network.Entities;
+using Edison.Network.Eventos;
+using MySqlConnector;
 
 namespace Edison.Server;
 
@@ -16,8 +18,11 @@ namespace Edison.Server;
 // temporizadores pueden despertar en cualquier orden.
 public sealed class ReservasPendientes
 {
+    private static readonly TimeSpan ESPERA_REINTENTO = TimeSpan.FromSeconds(5);
+
     private readonly TimeSpan _tiempoResolucion;
     private readonly GeneradorComprobantes _comprobantes;
+    private readonly PublicadorEventos _eventos;
     private readonly CancellationToken _apagado;
 
     // Protege los dos diccionarios. Adentro del lock no hay await: se usa solo para registrar,
@@ -27,10 +32,12 @@ public sealed class ReservasPendientes
         new Dictionary<int, CancellationTokenSource>();
     private readonly Dictionary<int, Task> _tareasEnCurso = new Dictionary<int, Task>();
 
-    public ReservasPendientes(TimeSpan tiempoResolucion, GeneradorComprobantes comprobantes, CancellationToken apagado)
+    public ReservasPendientes(
+        TimeSpan tiempoResolucion, GeneradorComprobantes comprobantes, PublicadorEventos eventos, CancellationToken apagado)
     {
         _tiempoResolucion = tiempoResolucion;
         _comprobantes = comprobantes;
+        _eventos = eventos;
         _apagado = apagado;
     }
 
@@ -78,12 +85,15 @@ public sealed class ReservasPendientes
 
             // Si la cancelaron justo después de la espera, ResolverReservaAsync la encuentra Cancelada
             // y devuelve Fallo sin tocar nada: el estado lo decide DbContext, no el token.
-            Resultado<Reserva> r = await DbContext.Instance.ResolverReservaAsync(idReserva);
+            Resultado<Reserva> r = await ResolverAsync(idReserva, cts.Token);
 
             if (r.Ok && r.Valor!.Estado == EstadoReserva.Confirmada)
             {
+                Reserva reserva = r.Valor;
+                await _eventos.PublicarAsync(TopologiaEventos.ReservaConfirmada,
+                    new DatosReserva(reserva.Id, reserva.IdModeloVehiculo), reserva.UltimaActualizacion);
                 Console.WriteLine($"Reserva #{idReserva}: confirmada, se genera el comprobante.");
-                await _comprobantes.GenerarAsync(r.Valor);
+                await _comprobantes.GenerarAsync(reserva);
             }
             else if (r.Ok)
             {
@@ -116,6 +126,28 @@ public sealed class ReservasPendientes
             // Fuera del lock: ya nadie puede encontrarlo en el diccionario para cancelarlo.
             cts.Dispose();
         }
+    }
+
+    // Si la base falla, la reserva sigue Pendiente: se vuelve a intentar hasta resolverla, en vez de
+    // dejarla así hasta el próximo arranque. Cancelar la reserva o apagar el servidor corta la espera.
+    private static async Task<Resultado<Reserva>> ResolverAsync(int idReserva, CancellationToken token)
+    {
+        Resultado<Reserva>? resultado = null;
+
+        while (resultado == null)
+        {
+            try
+            {
+                resultado = await DbContext.Instance.ResolverReservaAsync(idReserva);
+            }
+            catch (MySqlException ex)
+            {
+                Console.WriteLine($"No se pudo resolver la reserva #{idReserva}, se vuelve a intentar: {ex.Message}");
+                await Task.Delay(ESPERA_REINTENTO, token).ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+            }
+        }
+
+        return resultado;
     }
 
     // Si la reserva ya no está en el diccionario (se resolvió, o estaba Confirmada) no hay nada que

@@ -1,0 +1,480 @@
+{
+  "info": {
+    "name": "EDISON - Pagos y ventas",
+    "description": "Endpoints del servidor de pagos y del webhook del servidor principal. Las variables usuario, contrasena e idReserva apuntan a los datos de db/datos_prueba.sql (ana, 1234, reserva 1). Sin esos datos, registrar una reserva por el cliente TCP, esperar su confirmación y completar idReserva. En webhookToken va el valor de WEBHOOK_TOKEN del .env.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "pagosUrl",
+      "value": "http://127.0.0.1:8100"
+    },
+    {
+      "key": "servidorUrl",
+      "value": "http://127.0.0.1:8002"
+    },
+    {
+      "key": "usuario",
+      "value": "ana"
+    },
+    {
+      "key": "contrasena",
+      "value": "1234"
+    },
+    {
+      "key": "token",
+      "value": ""
+    },
+    {
+      "key": "webhookToken",
+      "value": ""
+    },
+    {
+      "key": "idReserva",
+      "value": "1"
+    },
+    {
+      "key": "idPago",
+      "value": ""
+    },
+    {
+      "key": "importe",
+      "value": ""
+    },
+    {
+      "key": "fechaPago",
+      "value": ""
+    },
+    {
+      "key": "resultadoPago",
+      "value": "Acreditado"
+    }
+  ],
+  "item": [
+    {
+      "name": "Iniciar sesión",
+      "request": {
+        "method": "POST",
+        "url": "{{pagosUrl}}/api/sesiones",
+        "auth": {
+          "type": "noauth"
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"usuario\": \"{{usuario}}\",\n  \"contrasena\": \"{{contrasena}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "CWP1. Login stateless: devuelve un JWT que se guarda en la variable `token`. 401 si las credenciales no son válidas."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.response.code === 200) {",
+              "    pm.collectionVariables.set('token', pm.response.json().token);",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Iniciar sesión - contraseña incorrecta",
+      "request": {
+        "method": "POST",
+        "url": "{{pagosUrl}}/api/sesiones",
+        "auth": {
+          "type": "noauth"
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"usuario\": \"{{usuario}}\",\n  \"contrasena\": \"incorrecta\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "Debe responder 401 con { error }."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('401', () => pm.response.to.have.status(401));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Pedido sin token",
+      "request": {
+        "method": "GET",
+        "url": "{{pagosUrl}}/api/pagos",
+        "auth": {
+          "type": "noauth"
+        },
+        "description": "Sin encabezado Authorization: 401."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('401', () => pm.response.to.have.status(401));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Consultar catálogo",
+      "request": {
+        "method": "GET",
+        "url": "{{pagosUrl}}/api/modelos",
+        "description": "CWP2. Nombre, precio y unidades disponibles de cada modelo. Pagos lo pide al servidor principal por gRPC."
+      }
+    },
+    {
+      "name": "Consultar mis reservas",
+      "request": {
+        "method": "GET",
+        "url": "{{pagosUrl}}/api/reservas",
+        "description": "CWP4. Reservas del usuario autenticado. Elegir una Confirmada y poner su id en `idReserva`."
+      }
+    },
+    {
+      "name": "Registrar pago",
+      "request": {
+        "method": "POST",
+        "url": "{{pagosUrl}}/api/pagos",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"idReserva\": {{idReserva}}\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "SGP1. 201 con el pago Pendiente. 404 si la reserva no existe o es de otro usuario. 409 si no está Confirmada o ya tiene un pago en curso o acreditado."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.response.code === 201) {",
+              "    const pago = pm.response.json();",
+              "    pm.collectionVariables.set('idPago', pago.id);",
+              "    pm.collectionVariables.set('importe', pago.importe);",
+              "    pm.collectionVariables.unset('fechaPago');",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Procesar pago",
+      "request": {
+        "method": "POST",
+        "url": "{{pagosUrl}}/api/pagos/{{idPago}}/procesamientos",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"resultado\": \"{{resultadoPago}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "SGP2 eligiendo el resultado con `resultadoPago` (Acreditado o Rechazado). Si queda Acreditado se notifica al servidor principal (SGP4): `notificado` vuelve en true y la reserva pasa a Vendida. Un pago Rechazado libera la reserva."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.response.code === 200 && pm.response.json().estado === 'Acreditado') {",
+              "    pm.collectionVariables.set('fechaPago', pm.response.json().fechaProcesamientoUtc);",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Procesar pago (sorteo)",
+      "request": {
+        "method": "POST",
+        "url": "{{pagosUrl}}/api/pagos/{{idPago}}/procesamientos",
+        "description": "SGP2 sin cuerpo: el resultado se sortea según PorcentajeAcreditacion. Usarlo en lugar de Procesar pago, no después: un pago ya procesado responde 409."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.response.code === 200 && pm.response.json().estado === 'Acreditado') {",
+              "    pm.collectionVariables.set('fechaPago', pm.response.json().fechaProcesamientoUtc);",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Consultar pago",
+      "request": {
+        "method": "GET",
+        "url": "{{pagosUrl}}/api/pagos/{{idPago}}",
+        "description": "SGP3. 404 si el pago no existe o es de otro usuario."
+      }
+    },
+    {
+      "name": "Consultar mis pagos",
+      "request": {
+        "method": "GET",
+        "url": "{{pagosUrl}}/api/pagos",
+        "description": "CWP4. Pagos del usuario autenticado, del más nuevo al más viejo."
+      }
+    },
+    {
+      "name": "Consultar pagos de la reserva",
+      "request": {
+        "method": "GET",
+        "url": "{{pagosUrl}}/api/reservas/{{idReserva}}/pagos",
+        "description": "SGP3. Todos los pagos de la reserva: los rechazados y el vigente."
+      }
+    },
+    {
+      "name": "Salud del servidor principal",
+      "request": {
+        "method": "GET",
+        "url": "{{servidorUrl}}/salud",
+        "auth": {
+          "type": "noauth"
+        },
+        "description": "Comprueba que el host HTTP del servidor principal está levantado."
+      }
+    },
+    {
+      "name": "Reenviar notificación de un pago acreditado",
+      "request": {
+        "method": "POST",
+        "url": "{{servidorUrl}}/webhooks/pagos",
+        "auth": {
+          "type": "noauth"
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-Webhook-Token",
+            "value": "{{webhookToken}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"idPago\": {{idPago}},\n  \"idReserva\": {{idReserva}},\n  \"importe\": {{importe}},\n  \"fecha\": \"{{fechaPago}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "Ejecutar después de un pago acreditado y notificado. Debe devolver la misma venta con yaRegistrada en true."
+      }
+    },
+    {
+      "name": "Notificación sin token",
+      "request": {
+        "method": "POST",
+        "url": "{{servidorUrl}}/webhooks/pagos",
+        "auth": {
+          "type": "noauth"
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"idPago\": {{idPago}},\n  \"idReserva\": {{idReserva}},\n  \"importe\": {{importe}},\n  \"fecha\": \"2026-11-20T15:00:00Z\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "Sin X-Webhook-Token: 401."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('401', () => pm.response.to.have.status(401));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Notificación con otro pago para la misma reserva",
+      "request": {
+        "method": "POST",
+        "url": "{{servidorUrl}}/webhooks/pagos",
+        "auth": {
+          "type": "noauth"
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-Webhook-Token",
+            "value": "{{webhookToken}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"idPago\": 999999,\n  \"idReserva\": {{idReserva}},\n  \"importe\": {{importe}},\n  \"fecha\": \"2026-11-20T15:00:00Z\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "Después de vender la reserva, un pago distinto para la misma reserva responde 409: una reserva genera una sola venta."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('409', () => pm.response.to.have.status(409));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Notificación con importe distinto",
+      "request": {
+        "method": "POST",
+        "url": "{{servidorUrl}}/webhooks/pagos",
+        "auth": {
+          "type": "noauth"
+        },
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "X-Webhook-Token",
+            "value": "{{webhookToken}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"idPago\": 999998,\n  \"idReserva\": {{idReserva}},\n  \"importe\": 1,\n  \"fecha\": \"2026-11-20T15:00:00Z\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "description": "No hay pagos parciales: si el importe no es el precio de la reserva responde 409. Usar una reserva Confirmada que todavía no esté vendida."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('409', () => pm.response.to.have.status(409));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Cerrar sesión",
+      "request": {
+        "method": "DELETE",
+        "url": "{{pagosUrl}}/api/sesiones",
+        "description": "Logout stateless: 204. El servidor no guarda sesiones; cerrar sesión es descartar el token."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.response.code === 204) {",
+              "    pm.collectionVariables.unset('token');",
+              "}"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

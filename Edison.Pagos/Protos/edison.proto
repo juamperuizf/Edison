@@ -1,0 +1,105 @@
+syntax = "proto3";
+
+option csharp_namespace = "Edison.Grpc";
+
+package edison;
+
+// Contrato interno entre servicios de EDISON. Lo expone el servidor principal y lo consume el
+// servidor de pagos: son las consultas y órdenes que Pagos necesita resolver en el momento para
+// poder seguir (validar un login, saber si una reserva se puede pagar).
+//
+// Si cambia este archivo hay que copiarlo también a Edison.Pagos/Protos (allá se compila con
+// GrpcServices="Client").
+service ServicioEdison {
+  // Login con los mismos usuarios y contraseñas del cliente de consola.
+  rpc ValidarCredenciales (CredencialesRequest) returns (CredencialesReply);
+
+  // Catálogo completo, con precio y unidades disponibles.
+  rpc ListarModelos (ListarModelosRequest) returns (ListarModelosReply);
+
+  rpc ObtenerReserva (ObtenerReservaRequest) returns (ObtenerReservaReply);
+
+  rpc ListarReservasDeUsuario (ReservasDeUsuarioRequest) returns (ListarReservasReply);
+
+  // Marca que la reserva tiene un pago en curso. Valida en una sola operación que la reserva sea
+  // del usuario, esté Confirmada y no tenga ya otro pago.
+  rpc AsociarPago (AsociarPagoRequest) returns (ResultadoPagoReply);
+
+  // Quita la marca de pago en curso cuando el pago fue rechazado.
+  rpc LiberarPago (LiberarPagoRequest) returns (ResultadoPagoReply);
+}
+
+message CredencialesRequest {
+  string nombre_usuario = 1;
+  string contrasena = 2;
+}
+
+message CredencialesReply {
+  bool validas = 1;
+}
+
+message ListarModelosRequest {
+}
+
+// Los importes viajan como texto con punto decimal ("25000.50"): proto3 no tiene un tipo decimal
+// y un double perdería precisión con plata.
+message ModeloMsg {
+  int32 id = 1;
+  string nombre = 2;
+  string descripcion = 3;
+  string precio = 4;
+  string fecha_entrega = 5;
+  int32 stock_inicial = 6;
+  int32 unidades_disponibles = 7;
+  int32 unidades_reservadas = 8;
+}
+
+message ListarModelosReply {
+  repeated ModeloMsg modelos = 1;
+}
+
+message ObtenerReservaRequest {
+  int32 id_reserva = 1;
+}
+
+// Las fechas viajan en formato ISO 8601 ("O" de .NET).
+message ReservaMsg {
+  int32 id = 1;
+  string nombre_usuario = 2;
+  int32 id_modelo = 3;
+  string nombre_modelo = 4;
+  string estado = 5;
+  string precio = 6;
+  bool pago_en_curso = 7;
+  string fecha_solicitud = 8;
+  string ultima_actualizacion = 9;
+}
+
+message ObtenerReservaReply {
+  bool existe = 1;
+  ReservaMsg reserva = 2;
+}
+
+message ReservasDeUsuarioRequest {
+  string nombre_usuario = 1;
+}
+
+message ListarReservasReply {
+  repeated ReservaMsg reservas = 1;
+}
+
+message AsociarPagoRequest {
+  int32 id_reserva = 1;
+  string nombre_usuario = 2;
+}
+
+message LiberarPagoRequest {
+  int32 id_reserva = 1;
+}
+
+// Si ok es false, error explica por qué y reserva viene vacía.
+message ResultadoPagoReply {
+  bool ok = 1;
+  string error = 2;
+  ReservaMsg reserva = 3;
+}

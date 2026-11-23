@@ -11,12 +11,31 @@ services:
     volumes:
       - mysql_data:/var/lib/mysql
       - ./db/init.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./db/pagos.sql:/docker-entrypoint-initdb.d/02-pagos.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql -h 127.0.0.1 -u \"$$MYSQL_USER\" \"$$MYSQL_DATABASE\" -e 'SELECT 1' >/dev/null"]
       interval: 5s
       timeout: 3s
       retries: 20
       start_period: 30s
+
+  rabbitmq:
+    image: rabbitmq:4-management
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: edison
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?Defini RABBITMQ_PASSWORD en .env}
+    ports:
+      - "127.0.0.1:${HOST_RABBITMQ_PORT:-5672}:5672"
+      - "127.0.0.1:${HOST_RABBITMQ_UI_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
 
   servidor:
     build:
@@ -25,19 +44,108 @@ services:
     environment:
       ServerIp: 0.0.0.0
       ServerPort: 8000
+      GrpcPort: 8001
+      HttpPort: 8002
+      WebhookPagosToken: ${WEBHOOK_TOKEN:?Defini WEBHOOK_TOKEN en .env}
       TiempoReservaSegundos: ${RESERVA_SEGUNDOS:-10}
       ImagesPath: /data/imagenes
       ComprobantesPath: /data/comprobantes
       DbConnectionString: "Server=db;Port=3306;Database=edison;User ID=edison;Password=${DB_PASSWORD:?Defini DB_PASSWORD en .env}"
+      RabbitMqHost: rabbitmq
+      RabbitMqPort: 5672
+      RabbitMqUser: edison
+      RabbitMqPassword: ${RABBITMQ_PASSWORD:?Defini RABBITMQ_PASSWORD en .env}
       TZ: America/Montevideo
     depends_on:
       db:
         condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
     ports:
       - "${HOST_SERVER_PORT:-8000}:8000"
+      # HTTP del servidor principal, solo desde esta PC (para probar con Postman).
+      - "127.0.0.1:${HOST_HTTP_PORT:-8002}:8002"
     volumes:
       - ./data/imagenes:/data/imagenes
       - ./data/comprobantes:/data/comprobantes
+
+  comprobantes:
+    build:
+      context: .
+      dockerfile: Edison.Comprobantes/Dockerfile
+    environment:
+      RabbitMqHost: rabbitmq
+      RabbitMqPort: 5672
+      RabbitMqUser: edison
+      RabbitMqPassword: ${RABBITMQ_PASSWORD:?Defini RABBITMQ_PASSWORD en .env}
+      ComprobantesPath: /data/comprobantes-venta
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+      - ./data/comprobantes-venta:/data/comprobantes-venta
+
+  estadisticas:
+    build:
+      context: .
+      dockerfile: Edison.Estadisticas/Dockerfile
+    environment:
+      DbConnectionString: "Server=db;Port=3306;Database=edison;User ID=edison;Password=${DB_PASSWORD:?Defini DB_PASSWORD en .env}"
+      RabbitMqHost: rabbitmq
+      RabbitMqPort: 5672
+      RabbitMqUser: edison
+      RabbitMqPassword: ${RABBITMQ_PASSWORD:?Defini RABBITMQ_PASSWORD en .env}
+    depends_on:
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    ports:
+      # En todas las interfaces, para abrir el cliente administrativo desde otra PC.
+      - "${HOST_ESTADISTICAS_PORT:-8081}:8080"
+
+  admin:
+    profiles: [admin]
+    build:
+      context: .
+      dockerfile: Edison.Admin/Dockerfile
+    environment:
+      EstadisticasUrl: http://estadisticas:8080
+    stdin_open: true
+    tty: true
+    depends_on:
+      - estadisticas
+
+  pagos:
+    build:
+      context: .
+      dockerfile: Edison.Pagos/Dockerfile
+    environment:
+      HttpPort: 8100
+      # gRPC por la red interna de Compose: el puerto 8001 del servidor no se publica en la PC.
+      EdisonGrpcUrl: http://servidor:8001
+      JwtClave: ${JWT_CLAVE:?Defini JWT_CLAVE en .env (al menos 32 caracteres)}
+      JwtMinutos: ${JWT_MINUTOS:-60}
+      RabbitMqHost: rabbitmq
+      RabbitMqPort: 5672
+      RabbitMqUser: edison
+      RabbitMqPassword: ${RABBITMQ_PASSWORD:?Defini RABBITMQ_PASSWORD en .env}
+      # SGP4: poner NOTIFICACIONES_PAGO=false en .env desactiva el aviso al servidor principal.
+      NotificacionesPagoActivas: ${NOTIFICACIONES_PAGO:-true}
+      WebhookPagosUrl: http://servidor:8002/webhooks/pagos
+      WebhookPagosToken: ${WEBHOOK_TOKEN:?Defini WEBHOOK_TOKEN en .env}
+      PorcentajeAcreditacion: ${PORCENTAJE_ACREDITACION:-80}
+      DbConnectionString: "Server=db;Port=3306;Database=edison_pagos;User ID=edison;Password=${DB_PASSWORD:?Defini DB_PASSWORD en .env}"
+      TZ: America/Montevideo
+    depends_on:
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      servidor:
+        condition: service_started
+    ports:
+      - "${HOST_PAGOS_PORT:-8100}:8100"
 
   cliente:
     profiles: [cliente]
@@ -60,3 +168,4 @@ services:
 
 volumes:
   mysql_data:
+  rabbitmq_data:

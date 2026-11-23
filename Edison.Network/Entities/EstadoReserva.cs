@@ -6,6 +6,7 @@ namespace Edison.Network.Entities
         Pendiente,
         Confirmada,
         Rechazada,
-        Cancelada // la canceló su dueño (CR6), estando Pendiente o Confirmada
+        Cancelada, // la canceló su dueño (CR6), estando Pendiente o Confirmada
+        Vendida    // se acreditó su pago (SP1): pasó de Confirmada a venta y ya no cambia más
     }
 }

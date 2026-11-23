@@ -55,10 +55,11 @@ internal static class AutenticacionHandlers
 
         // El cliente ya valida, pero el servidor no puede confiar en eso: un campo con un separador
         // rompería el formato de todo lo que después se serialice con ese nombre (historial, reservas...)
-        if (!ValidacionCampos.EsCampoValido(nombreUsuario))
+        if (!ValidacionCampos.EsNombreValido(nombreUsuario))
         {
             await Respuestas.EnviarErrorAsync(stream, cmd,
-                $"Nombre de usuario inválido: no puede estar vacío ni contener '{ProtocolConstants.SEPARATOR}' ni saltos de línea.");
+                $"Nombre de usuario inválido: no puede estar vacío, superar los {ValidacionCampos.LARGO_MAXIMO_NOMBRE} caracteres " +
+                $"ni contener '{ProtocolConstants.SEPARATOR}' ni saltos de línea.");
             return;
         }
 
