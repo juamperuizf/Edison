@@ -343,6 +343,9 @@ class Server
         }
     }
 
+    private const string ERROR_BASE_DATOS =
+        "No se pudo completar la operación por un problema con la base de datos. Probá de nuevo.";
+
     // Atiende a un cliente hasta que se desconecta o se apaga el servidor. Todas las excepciones
     // se atrapan acá: la tarea siempre termina bien, así el Task.WhenAll del apagado no falla.
     public static async Task HandleClientAsync(
@@ -393,6 +396,11 @@ class Server
                         {
                             Console.WriteLine($"Datos inválidos en el pedido (cmd={header.Cmd}): {ex.Message}");
                             await Respuestas.EnviarErrorAsync(stream, header.Cmd, "Datos inválidos en el pedido.");
+                        }
+                        catch (MySqlException ex)
+                        {
+                            Console.WriteLine($"Error de la base de datos (cmd={header.Cmd}): {ex.Message}");
+                            await Respuestas.EnviarErrorAsync(stream, header.Cmd, ERROR_BASE_DATOS);
                         }
                         finally
                         {
@@ -518,6 +526,12 @@ class Server
             Console.WriteLine($"Datos inválidos en el pedido (cmd={cmd}): {ex.Message}");
             await Respuestas.EnviarErrorAsync(stream, cmd, "Datos inválidos en el pedido.");
         }
+        catch (MySqlException ex)
+        {
+            // El pedido ya se leyó completo y todavía no se respondió: la conexión puede seguir.
+            Console.WriteLine($"Error de la base de datos (cmd={cmd}): {ex.Message}");
+            await Respuestas.EnviarErrorAsync(stream, cmd, ERROR_BASE_DATOS);
+        }
     }
 
     // El encabezado conserva LARGO como total de DATOS. Solo metadata va a un arreglo;
@@ -571,7 +585,7 @@ class Server
         ModeloVehiculo modelo = ModeloVehiculo.Deserialize(metadata);
         modelo.NombreModelo = modelo.NombreModelo.Trim();
 
-        if (!ValidacionCampos.EsCampoValido(modelo.NombreModelo) ||
+        if (!ValidacionCampos.EsNombreValido(modelo.NombreModelo) ||
             !ValidacionCampos.EsCampoValido(modelo.Descripcion) ||
             modelo.Precio <= 0 ||
             modelo.StockInicial < 0)
