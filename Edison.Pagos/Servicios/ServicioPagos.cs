@@ -11,6 +11,13 @@ public sealed class ServicioPagos
     private const string RESERVA_AJENA_O_INEXISTENTE =
         "No existe una reserva con ese id para tu usuario.";
 
+    private const string RESERVA_CONFIRMADA = "Confirmada";
+
+    // Registrar un pago y cerrarlo tocan dos servicios (la marca de la reserva y la tabla de pagos).
+    // Se hacen de a uno para que dos pedidos simultáneos no se mezclen. Es estático porque el servicio
+    // se crea por pedido.
+    private static readonly SemaphoreSlim _turno = new SemaphoreSlim(1, 1);
+
     private readonly RepositorioPagos _repositorio;
     private readonly ClienteEdison _edison;
     private readonly NotificadorPagos _notificador;
@@ -29,11 +36,33 @@ public sealed class ServicioPagos
     // SGP1: registra una solicitud de pago para una reserva confirmada del usuario.
     public async Task<Respuesta<Pago>> RegistrarAsync(string nombreUsuario, int idReserva)
     {
+        await _turno.WaitAsync();
+        try
+        {
+            return await RegistrarEnTurnoAsync(nombreUsuario, idReserva);
+        }
+        finally
+        {
+            _turno.Release();
+        }
+    }
+
+    private async Task<Respuesta<Pago>> RegistrarEnTurnoAsync(string nombreUsuario, int idReserva)
+    {
         // Una reserva de otro usuario se responde igual que una inexistente: no se revela que existe.
         ReservaDto? reserva = await _edison.ObtenerReservaAsync(idReserva);
         if (reserva == null || reserva.NombreUsuario != nombreUsuario)
         {
             return Respuesta<Pago>.Fallo(TipoError.NoEncontrado, RESERVA_AJENA_O_INEXISTENTE);
+        }
+
+        // Una marca sin pago queda si el servidor principal marcó la reserva pero la respuesta no llegó a
+        // tiempo. Como los pagos se registran de a uno, acá no puede ser de otro pedido en curso.
+        if (reserva.PagoEnCurso && reserva.Estado == RESERVA_CONFIRMADA &&
+            !(await _repositorio.ListarPorReservaAsync(idReserva)).Any(p => p.Estado != EstadoPago.Rechazado))
+        {
+            Console.WriteLine($"Reserva #{idReserva}: se libera una marca de pago en curso sin pago asociado.");
+            await _edison.LiberarPagoAsync(idReserva);
         }
 
         // El servidor principal es el dueño de la reserva: valida que esté Confirmada y sin otro
@@ -72,6 +101,33 @@ public sealed class ServicioPagos
     // SGP2: simula el procesamiento de un pago Pendiente. No hay medio de pago real: el resultado
     // se sortea según PorcentajeAcreditacion, salvo que el pedido lo elija (resultadoPedido).
     public async Task<Respuesta<Pago>> ProcesarAsync(
+        string nombreUsuario, int idPago, EstadoPago? resultadoPedido)
+    {
+        Respuesta<Pago> cierre;
+
+        await _turno.WaitAsync();
+        try
+        {
+            cierre = await CerrarEnTurnoAsync(nombreUsuario, idPago, resultadoPedido);
+        }
+        finally
+        {
+            _turno.Release();
+        }
+
+        // SGP4: un pago acreditado se notifica automáticamente al servidor principal. Si la
+        // notificación no sale (o están apagadas), el pago queda Acreditado y sin notificar: lo
+        // toma después el reintento en segundo plano. Va fuera del turno para no frenar otros pagos.
+        if (cierre.Ok && cierre.Valor!.Estado == EstadoPago.Acreditado)
+        {
+            cierre.Valor.Notificado =
+                await _notificador.NotificarAsync(cierre.Valor) == ResultadoNotificacion.Entregada;
+        }
+
+        return cierre;
+    }
+
+    private async Task<Respuesta<Pago>> CerrarEnTurnoAsync(
         string nombreUsuario, int idPago, EstadoPago? resultadoPedido)
     {
         Respuesta<Pago> busqueda = await ObtenerAsync(nombreUsuario, idPago);
@@ -113,15 +169,6 @@ public sealed class ServicioPagos
 
         pago.Estado = resultado;
         pago.FechaProcesamientoUtc = ahoraUtc;
-
-        // SGP4: un pago acreditado se notifica automáticamente al servidor principal. Si la
-        // notificación no sale (o están apagadas), el pago queda Acreditado y sin notificar: lo
-        // toma después el reintento en segundo plano.
-        if (resultado == EstadoPago.Acreditado)
-        {
-            pago.Notificado =
-                await _notificador.NotificarAsync(pago) == ResultadoNotificacion.Entregada;
-        }
 
         return Respuesta<Pago>.Exito(pago);
     }
