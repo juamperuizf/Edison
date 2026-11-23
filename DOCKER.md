@@ -238,7 +238,7 @@ docker compose up -d pagos comprobantes estadisticas
 
 El archivo se copia al contenedor en lugar de pasarlo con `Get-Content` para que PowerShell no cambie los acentos.
 
-Los usuarios son `ana`, `beto` y `carla`, todos con contraseña `1234`. `ana` tiene dos reservas confirmadas listas para pagar: la #2 conserva el precio que tenía el modelo al reservar (95000), aunque hoy vale 99990. `beto` tiene una reserva vendida y una rechazada. El encabezado del archivo detalla el resto.
+Los usuarios son `ana`, `beto` y `carla`, todos con contraseña `1234`. `ana` tiene dos reservas confirmadas listas para pagar: la #2 conserva el precio que tenía el modelo al reservar (95000), aunque hoy vale 99990. `beto` tiene una reserva vendida y una rechazada. `carla` no tiene reservas y es dueña de tres modelos: la baja de Edison Mini (#5) funciona y la de Model S o Model X se rechaza porque tienen reservas activas. El encabezado del archivo detalla el resto.
 
 ## Servidor de pagos
 

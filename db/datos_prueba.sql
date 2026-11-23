@@ -8,7 +8,8 @@
 --   ana   - reserva #1 Confirmada (para pagar), #2 Confirmada con un precio anterior al actual
 --           del modelo, #3 Cancelada.
 --   beto  - reserva #4 Vendida (con su venta y su pago acreditado), #5 Rechazada.
---   carla - sin reservas: dueña de dos modelos, para probar modificación y baja.
+--   carla - sin reservas. Es dueña de tres modelos: Model S y Model X tienen reservas de ana (la baja se
+--           rechaza) y Edison Mini no tiene ninguna (la baja funciona). Los tres se pueden modificar.
 
 USE edison;
 
@@ -23,7 +24,8 @@ VALUES
     (1, 'Edison Model S', 'Sedán eléctrico de largo alcance', 79990.50, '2027-03-01 00:00:00', 5, '', 'carla'),
     (2, 'Edison Model X', 'SUV eléctrico de siete plazas', 99990.00, '2027-04-15 00:00:00', 3, '', 'carla'),
     (3, 'Edison Roadster', 'Deportivo de dos plazas', 189000.00, '2027-09-01 00:00:00', 1, '', 'ana'),
-    (4, 'Edison City', 'Compacto urbano', 28500.00, '2027-02-01 00:00:00', 10, '', 'beto');
+    (4, 'Edison City', 'Compacto urbano', 28500.00, '2027-02-01 00:00:00', 10, '', 'beto'),
+    (5, 'Edison Mini', 'Urbano de dos plazas', 19900.00, '2027-05-01 00:00:00', 4, '', 'carla');
 
 -- El precio de cada reserva es el del modelo cuando se reservó. La #2 quedó con un precio viejo
 -- del Model X (95000): sirve para mostrar que un cambio de precio no afecta reservas ya hechas.
@@ -44,6 +46,7 @@ VALUES
 INSERT INTO historial_actividades (nombre_usuario, tipo_actividad, detalle, fecha_hora_utc) VALUES
     ('carla', 'VehiculoCreado',    'Alta de modelo Edison Model S', '2026-11-09 12:00:00'),
     ('carla', 'VehiculoCreado',    'Alta de modelo Edison Model X', '2026-11-09 12:05:00'),
+    ('carla', 'VehiculoCreado',    'Alta de modelo Edison Mini', '2026-11-09 12:10:00'),
     ('ana',   'VehiculoCreado',    'Alta de modelo Edison Roadster', '2026-11-09 13:00:00'),
     ('beto',  'VehiculoCreado',    'Alta de modelo Edison City', '2026-11-09 13:30:00'),
     ('ana',   'ReservaHecha',      'Reserva del modelo Edison Model S', '2026-11-10 14:00:00'),
