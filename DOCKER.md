@@ -201,6 +201,15 @@ Para la demo, abrir el cliente TCP en otra terminal con `docker compose --profil
 
 El cliente usa `http://estadisticas:8080` dentro de Compose. Para ejecutarlo directamente en Windows, arrancar Estadísticas y ejecutar `dotnet run --project Edison.Admin`. La dirección por defecto es `http://127.0.0.1:8081`. Si se cambió el puerto publicado, definir `EstadisticasUrl` en la terminal con la URL correspondiente.
 
+Estadísticas se publica en todas las interfaces de la PC, así que Admin también se puede abrir desde otra computadora de la red. Reemplazar la IP por la IPv4 de la PC que ejecuta Compose, cuyo firewall debe permitir el puerto:
+
+```powershell
+$env:EstadisticasUrl = 'http://192.168.1.10:8081'
+dotnet run --project Edison.Admin
+```
+
+El servicio no pide login: es una consulta de solo lectura pensada para la red local de la defensa.
+
 La conexión en vivo usa `ws://localhost:8081/ws/estadisticas/modelos/{id}` desde la PC. Se puede inspeccionar con una conexión WebSocket de Postman. El primer mensaje es el estado actual del modelo en JSON. Los siguientes mensajes tienen los mismos campos que la consulta REST por modelo. Un aviso de RabbitMQ lleva a consultar MySQL de nuevo, así que los datos enviados corresponden al estado vigente cuando se hace la consulta.
 
 ## Migrar una base del Obligatorio 2
