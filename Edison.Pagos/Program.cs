@@ -82,8 +82,8 @@ builder.Services
     .AddControllers()
     .AddJsonOptions(opciones =>
     {
-        // Los estados viajan como texto ("Acreditado") y no como número.
-        opciones.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter());
+        // Los estados viajan como texto ("Acreditado"). Un número se rechaza con 400.
+        opciones.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter(allowIntegerValues: false));
     })
     .ConfigureApiBehaviorOptions(opciones =>
     {

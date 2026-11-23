@@ -32,7 +32,8 @@ internal static class WebhookPagos
                     statusCode: StatusCodes.Status401Unauthorized);
             }
 
-            if (notificacion.IdPago <= 0 || notificacion.IdReserva <= 0 || notificacion.Importe <= 0)
+            if (notificacion.IdPago <= 0 || notificacion.IdReserva <= 0 || notificacion.Importe <= 0 ||
+                notificacion.Fecha == default)
             {
                 return Results.BadRequest(new { error = "Datos inválidos en la notificación." });
             }
