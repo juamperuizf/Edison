@@ -48,20 +48,21 @@ internal static class WebhookPagos
                     Console.WriteLine(
                         $"Venta #{venta.Id}: reserva #{venta.IdReserva} vendida por el pago #{venta.IdPago}.");
 
-                    await eventos.PublicarVentaAsync(
-                        new DatosVenta(venta.Id, venta.IdPago, venta.IdReserva, venta.IdModeloVehiculo,
-                            venta.NombreModelo, venta.NombreUsuario, venta.Importe),
-                        venta.FechaPagoUtc);
-
-                    return Results.Created($"{RUTA}/{venta.IdPago}", ACuerpo(venta, false));
+                    return await PublicarAsync(eventos, venta)
+                        ? Results.Created($"{RUTA}/{venta.IdPago}", ACuerpo(venta, false))
+                        : EventoSinPublicar();
 
                 case EstadoRegistroVenta.YaRegistrada:
                     // Idempotencia: la misma notificación responde bien y devuelve la misma venta,
-                    // así el servidor de pagos puede reintentar sin miedo a duplicar.
+                    // así el servidor de pagos puede reintentar sin miedo a duplicar. El evento se
+                    // vuelve a publicar porque la primera vez pudo no haber salido; los consumidores
+                    // son idempotentes y toleran recibirlo dos veces.
                     Console.WriteLine(
                         $"Notificación repetida del pago #{notificacion.IdPago}: " +
                         $"la venta #{resultado.Venta!.Id} ya existía.");
-                    return Results.Ok(ACuerpo(resultado.Venta, true));
+                    return await PublicarAsync(eventos, resultado.Venta)
+                        ? Results.Ok(ACuerpo(resultado.Venta, true))
+                        : EventoSinPublicar();
 
                 case EstadoRegistroVenta.ReservaInexistente:
                     return Results.NotFound(new { error = resultado.Mensaje });
@@ -70,6 +71,23 @@ internal static class WebhookPagos
                     return Results.Conflict(new { error = resultado.Mensaje });
             }
         });
+    }
+
+    private static Task<bool> PublicarAsync(PublicadorEventos eventos, Venta venta)
+    {
+        return eventos.PublicarVentaAsync(
+            new DatosVenta(venta.Id, venta.IdPago, venta.IdReserva, venta.IdModeloVehiculo,
+                venta.NombreModelo, venta.NombreUsuario, venta.Importe),
+            venta.FechaPagoUtc);
+    }
+
+    // La venta ya quedó registrada, pero sin el evento no habría comprobante. Con un 5xx el servidor
+    // de pagos deja el pago sin notificar y vuelve a llamar hasta que RabbitMQ confirme.
+    private static IResult EventoSinPublicar()
+    {
+        return Results.Json(
+            new { error = "La venta quedó registrada, pero no se pudo publicar su evento." },
+            statusCode: StatusCodes.Status503ServiceUnavailable);
     }
 
     // Comparación en tiempo constante: no revela, por cuánto tarda en responder, cuántos
