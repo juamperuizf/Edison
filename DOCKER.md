@@ -6,7 +6,7 @@ Los Dockerfiles construyen las aplicaciones para Linux con .NET 10. El servidor 
 
 1. Instalar y abrir Docker Desktop.
 2. Esperar a que indique **Engine running**. Docker Desktop debe usar **Linux containers**.
-3. Copiar `.env.example` a `.env` y definir `DB_ROOT_PASSWORD`, `DB_PASSWORD` y `RABBITMQ_PASSWORD`. Si ya existe un `.env` del Obligatorio 2, conservar las contraseñas de MySQL y agregar `RABBITMQ_PASSWORD`. Git ignora `.env`.
+3. Copiar `.env.example` a `.env` y definir `DB_ROOT_PASSWORD`, `DB_PASSWORD`, `RABBITMQ_PASSWORD`, `JWT_CLAVE` (al menos 32 caracteres) y `WEBHOOK_TOKEN`. Compose no arranca ningún servicio si falta alguna. Si ya existe un `.env` del Obligatorio 2, conservar las contraseñas de MySQL y agregar las otras tres. Git ignora `.env`.
 4. Abrir PowerShell en la raíz del repositorio y comprobar:
 
    ```powershell
@@ -86,7 +86,7 @@ El servidor principal escucha en tres puertos: `ServerPort` para el protocolo TC
 
 MySQL publica el puerto `3306` del contenedor únicamente en `127.0.0.1:3307` de la PC (o `HOST_DB_PORT` si se cambia en `.env`). No queda expuesto a otras máquinas de la red. No se ponen contraseñas reales en el repositorio ni en los Dockerfiles.
 
-Para ejecutar el servidor fuera de Docker, levantar MySQL y RabbitMQ con `docker compose up -d db rabbitmq` y definir las variables en la terminal antes de `dotnet run`. Reemplazar las contraseñas del ejemplo por `DB_PASSWORD` y `RABBITMQ_PASSWORD` del `.env` y usar los puertos publicados en la PC.
+Para ejecutar el servidor fuera de Docker, levantar MySQL y RabbitMQ con `docker compose up -d db rabbitmq` y definir las variables en la terminal antes de `dotnet run`. Reemplazar los valores del ejemplo por `DB_PASSWORD`, `RABBITMQ_PASSWORD` y `WEBHOOK_TOKEN` del `.env` y usar los puertos publicados en la PC.
 
 ```powershell
 $env:ServerIp = '0.0.0.0'
@@ -101,6 +101,7 @@ $env:RabbitMqHost = '127.0.0.1'
 $env:RabbitMqPort = '5672'
 $env:RabbitMqUser = 'edison'
 $env:RabbitMqPassword = 'TU_CLAVE_RABBITMQ'
+$env:WebhookPagosToken = 'TU_TOKEN'
 dotnet run --project Edison.Server
 ```
 
@@ -130,7 +131,7 @@ El servidor declara el exchange `edison.eventos` de tipo `topic` y sus colas al 
 
 Cada evento lleva `idEvento`, `tipo`, `fechaUtc` y `datos` en JSON. Las reservas llevan sus dos identificadores (`idReserva` e `idModelo`). Las altas, modificaciones y bajas llevan `idModelo`. El catálogo puede usar el aviso para volver a consultar los valores vigentes, incluso cuando se publica una cancelación de una reserva que todavía estaba pendiente.
 
-Después de registrar una venta, el webhook puede llamar a `PublicadorEventos.PublicarVentaAsync(datos, fechaPago)` para publicar su identificador, pago, reserva, modelo, comprador e importe.
+Después de registrar una venta, el webhook llama a `PublicadorEventos.PublicarVentaAsync(datos, fechaPago)` para publicar su identificador, pago, reserva, modelo, comprador e importe. Si RabbitMQ no confirma, responde 503 y el servidor de pagos vuelve a notificar; al reintentar, el evento se publica aunque la venta ya estuviera registrada.
 
 Para verificar el enrutamiento con los consumidores apagados, registrar un modelo desde el cliente, confirmar una reserva y cancelarla. En **Queues and Streams** deberían quedar un alta y dos eventos de reserva en `catalogo`, solo los dos eventos de reserva en `estadisticas` y ningún mensaje nuevo en `comprobantes`. Se pueden ver desde **Get messages** con la opción de volver a poner los mensajes en la cola.
 

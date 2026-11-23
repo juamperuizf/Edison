@@ -37,7 +37,9 @@ internal static class Program
             if (factory.Port is < 1 or > 65535)
                 throw new ConfigurationErrorsException("RabbitMqPort debe estar entre 1 y 65535.");
 
-            string carpeta = SettingsManager.Read(ConfigKeys.ComprobantesPath);
+            // Una ruta relativa parte de la carpeta del ejecutable, igual que en el servidor principal.
+            string carpeta = Path.GetFullPath(
+                SettingsManager.Read(ConfigKeys.ComprobantesPath), AppContext.BaseDirectory);
             GeneradorComprobantesVenta generador = new(carpeta);
             await ConsumidorComprobantes.EscucharAsync(factory, generador, apagado.Token);
             return 0;

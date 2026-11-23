@@ -29,7 +29,7 @@ class Program
                 ? ipPorDefecto
                 : ipIngresada.Trim();
 
-            IPAddress? remoteIp = Dns.GetHostAddresses(ipServidor)
+            IPAddress? remoteIp = (await Dns.GetHostAddressesAsync(ipServidor))
                 .FirstOrDefault(ip => ip.AddressFamily == AddressFamily.InterNetwork);
 
             if (remoteIp == null)

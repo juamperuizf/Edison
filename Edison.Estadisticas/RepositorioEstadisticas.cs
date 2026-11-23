@@ -29,7 +29,8 @@ internal sealed class RepositorioEstadisticas(string cadenaConexion)
             return null;
 
         return new EstadisticasModelo(
-            lector.GetInt32(0), lector.GetString(1), lector.GetInt64(2), lector.GetInt64(3), lector.GetDecimal(4));
+            lector.GetInt32(0), lector.GetString(1), lector.GetInt64(2), lector.GetInt64(3),
+            QuitarCerosDeEscala(lector.GetDecimal(4)));
     }
 
     public async Task<EstadisticasGenerales> ObtenerGeneralesAsync(
@@ -59,7 +60,7 @@ internal sealed class RepositorioEstadisticas(string cadenaConexion)
         while (await lector.ReadAsync(token))
         {
             long unidades = lector.GetInt64(2);
-            decimal importe = lector.GetDecimal(3);
+            decimal importe = QuitarCerosDeEscala(lector.GetDecimal(3));
             ventas += unidades;
             facturacion += importe;
 
@@ -68,5 +69,17 @@ internal sealed class RepositorioEstadisticas(string cadenaConexion)
         }
 
         return new EstadisticasGenerales(ventas, facturacion, ranking);
+    }
+
+    // La columna es DECIMAL(58,28) y el valor llega como 25000.5000…0. Se baja la escala mientras el
+    // número no cambie, igual que en el servidor principal y en el de pagos.
+    private static decimal QuitarCerosDeEscala(decimal valor)
+    {
+        while (valor.Scale > 0 && decimal.Round(valor, valor.Scale - 1) == valor)
+        {
+            valor = decimal.Round(valor, valor.Scale - 1);
+        }
+
+        return valor;
     }
 }
