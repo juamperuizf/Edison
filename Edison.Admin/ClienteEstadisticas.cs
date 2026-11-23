@@ -39,11 +39,16 @@ internal sealed class ClienteEstadisticas(HttpClient http)
     {
         byte[] buffer = new byte[4096];
         using MemoryStream mensaje = new();
-        while (true)
+        bool cerrado = false;
+        while (!cerrado)
         {
             ValueWebSocketReceiveResult resultado = await socket.ReceiveAsync(buffer.AsMemory(), token);
             if (resultado.MessageType == WebSocketMessageType.Close)
-                return;
+            {
+                cerrado = true;
+                continue;
+            }
+
             if (resultado.MessageType != WebSocketMessageType.Text || mensaje.Length + resultado.Count > MaximoMensaje)
                 throw new InvalidDataException("Las estadísticas llegaron en un formato inesperado.");
 

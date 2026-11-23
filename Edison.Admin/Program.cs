@@ -19,7 +19,8 @@ internal static class Program
 
         using HttpClient http = new() { BaseAddress = direccion };
         ClienteEstadisticas cliente = new(http);
-        while (true)
+        bool salir = false;
+        while (!salir)
         {
             Console.WriteLine();
             Console.WriteLine("EDISON - Administración");
@@ -40,7 +41,8 @@ internal static class Program
                         break;
                     case "0":
                     case null:
-                        return;
+                        salir = true;
+                        break;
                     default:
                         Console.WriteLine("Opción inválida.");
                         break;
