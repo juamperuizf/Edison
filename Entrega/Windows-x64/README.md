@@ -7,7 +7,8 @@ Seis aplicaciones publicadas con `dotnet publish -c Release -r win-x64 --self-co
 - .NET 10 Runtime para todas.
 - ASP.NET Core 10 Runtime para `Edison.Server`, `Edison.Pagos` y `Edison.Estadisticas`.
 - MySQL y RabbitMQ en marcha. La forma más simple es levantarlos con Compose desde la raíz del repositorio,
-  que además crea los esquemas `edison` y `edison_pagos`:
+  que además crea los esquemas `edison` y `edison_pagos`. Compose pide el `.env` completo, también para estos dos
+  servicios (ver "Antes de empezar" en `DOCKER.md`):
 
 ```powershell
 docker compose up -d --wait db rabbitmq
@@ -25,12 +26,15 @@ Ejecutar cada `.exe` desde su propia carpeta (Pagos sirve la página web desde `
 |---|---|---|
 | Edison.Server | `ServerIp`, `ServerPort`, `GrpcPort`, `HttpPort`, `TiempoReservaSegundos`, `ImagesPath`, `ComprobantesPath`, `DbConnectionString`, `RabbitMqHost`, `RabbitMqPort`, `RabbitMqUser`, `RabbitMqPassword`, `WebhookPagosToken` | — |
 | Edison.Pagos | `HttpPort`, `EdisonGrpcUrl`, `JwtClave` (32 caracteres o más), `WebhookPagosUrl`, `WebhookPagosToken`, `DbConnectionString`, `RabbitMqHost`, `RabbitMqPort`, `RabbitMqUser`, `RabbitMqPassword` | `JwtMinutos` (60), `NotificacionesPagoActivas` (true), `ReintentoNotificacionSegundos` (15), `PorcentajeAcreditacion` (80) |
-| Edison.Estadisticas | `DbConnectionString` (esquema `edison`), `RabbitMqHost`, `RabbitMqPort`, `RabbitMqUser`, `RabbitMqPassword` | `ASPNETCORE_URLS` (puerto HTTP; Admin espera `http://127.0.0.1:8081`) |
+| Edison.Estadisticas | `DbConnectionString` (esquema `edison`), `RabbitMqHost`, `RabbitMqPort`, `RabbitMqUser`, `RabbitMqPassword` | `ASPNETCORE_URLS`: sin ella escucha en `http://localhost:5000` y Admin no conecta con su valor por defecto |
 | Edison.Comprobantes | `ComprobantesPath`, `RabbitMqHost`, `RabbitMqPort`, `RabbitMqUser`, `RabbitMqPassword` | — |
 | Edison.Admin | — | `EstadisticasUrl` (`http://127.0.0.1:8081`) |
 | Edison.Client | `LocalIp`, `ServerIp`, `ServerPort` | `LocalPort` (0) |
 
 Las rutas relativas de `ImagesPath` y `ComprobantesPath` se resuelven desde la carpeta del ejecutable.
+
+Server, Pagos, Estadisticas y Comprobantes necesitan MySQL o RabbitMQ según sus variables. Server no inicia sin
+RabbitMQ; los otros tres reintentan la conexión hasta que esté disponible.
 
 ## Ejemplo en PowerShell
 
@@ -62,7 +66,7 @@ $env:DbConnectionString = "Server=127.0.0.1;Port=3307;Database=edison_pagos;User
 ```
 
 ```powershell
-# Edison.Estadisticas
+# Edison.Estadisticas (para abrir Admin desde otra PC, escuchar en http://0.0.0.0:8081)
 $env:ASPNETCORE_URLS = "http://127.0.0.1:8081"
 $env:DbConnectionString = "Server=127.0.0.1;Port=3307;Database=edison;User ID=edison;Password=<DB_PASSWORD>"
 .\Edison.Estadisticas.exe
