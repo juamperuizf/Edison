@@ -2,15 +2,36 @@ using System.Text.Json;
 using Edison.Network.Eventos;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
+using RabbitMQ.Client.Exceptions;
 
 namespace Edison.Comprobantes;
 
 internal static class ConsumidorComprobantes
 {
     private static readonly JsonSerializerOptions OpcionesJson = new(JsonSerializerDefaults.Web);
+    private static readonly TimeSpan EsperaReconexion = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan EsperaReintento = TimeSpan.FromSeconds(2);
 
+    // Si RabbitMQ no está disponible se reintenta, para no depender del orden de arranque.
     public static async Task EscucharAsync(
+        ConnectionFactory factory, GeneradorComprobantesVenta generador, CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
+        {
+            try
+            {
+                await ConsumirAsync(factory, generador, token);
+            }
+            catch (Exception ex) when (ex is RabbitMQClientException or IOException ||
+                                       (ex is OperationCanceledException && !token.IsCancellationRequested))
+            {
+                Console.Error.WriteLine($"No se pudo conectar con RabbitMQ, se vuelve a intentar: {ex.Message}");
+                await Task.Delay(EsperaReconexion, token);
+            }
+        }
+    }
+
+    private static async Task ConsumirAsync(
         ConnectionFactory factory, GeneradorComprobantesVenta generador, CancellationToken token)
     {
         await using IConnection conexion = await factory.CreateConnectionAsync(token);
