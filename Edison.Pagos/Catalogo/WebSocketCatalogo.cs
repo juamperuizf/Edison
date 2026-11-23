@@ -84,7 +84,7 @@ internal static class WebSocketCatalogo
         CancellationToken token)
     {
         byte[] mensaje = "{\"tipo\":\"catalogo.actualizado\"}"u8.ToArray();
-        while (true)
+        while (!token.IsCancellationRequested)
         {
             await aviso.WaitAsync(token);
             aviso = cambios.EsperarAviso();
@@ -95,11 +95,11 @@ internal static class WebSocketCatalogo
     private static async Task EsperarCierreAsync(WebSocket socket, CancellationToken token)
     {
         byte[] buffer = new byte[256];
-        while (true)
+        bool cerrado = false;
+        while (!cerrado)
         {
             ValueWebSocketReceiveResult resultado = await socket.ReceiveAsync(buffer.AsMemory(), token);
-            if (resultado.MessageType == WebSocketMessageType.Close)
-                return;
+            cerrado = resultado.MessageType == WebSocketMessageType.Close;
         }
     }
 }

@@ -990,7 +990,7 @@ public class ClientUI
         return stock;
     }
 
-    // Bucle con bandera en vez de while (true): termina cuando se ingresa un
+    // Bucle con bandera: termina cuando se ingresa un
     // entero mayor que cero. El texto se lee con LeerCampo (no vacío, sin '|').
     private static int LeerId(string mensaje)
     {
