@@ -74,12 +74,13 @@ public sealed class PublicadorEventos : IAsyncDisposable
         }
     }
 
-    public Task PublicarVentaAsync(DatosVenta datos, DateTimeOffset fechaPago)
+    public Task<bool> PublicarVentaAsync(DatosVenta datos, DateTimeOffset fechaPago)
     {
         return PublicarAsync(TopologiaEventos.VentaConfirmada, datos, fechaPago);
     }
 
-    internal async Task PublicarAsync<T>(string tipo, T datos, DateTimeOffset fecha)
+    // Devuelve false si RabbitMQ no confirmó el mensaje. El que llama decide si puede reintentar.
+    internal async Task<bool> PublicarAsync<T>(string tipo, T datos, DateTimeOffset fecha)
     {
         Evento<T> evento = new(Guid.NewGuid(), tipo, fecha.ToUniversalTime(), datos);
         byte[] cuerpo = JsonSerializer.SerializeToUtf8Bytes(evento, OpcionesJson);
@@ -105,11 +106,14 @@ public sealed class PublicadorEventos : IAsyncDisposable
             {
                 _turnoPublicacion.Release();
             }
+
+            return true;
         }
         catch (Exception ex) when (ex is RabbitMQClientException or IOException or OperationCanceledException)
         {
             // La operación de negocio ya se guardó en MySQL.
             Console.WriteLine($"Sin confirmación de RabbitMQ para {tipo} ({evento.IdEvento}): {ex.Message}");
+            return false;
         }
     }
 
